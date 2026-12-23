@@ -1,0 +1,386 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		DD0000000000000000000001 = {isa = PBXBuildFile; productRef = DD0000000000000000000002; };
+		FF000000000000000000001E /* XPinChargeTestApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0000000000000000000014 /* XPinChargeTestApp.swift */; };
+		FF00000000000000000000B6 /* Subprocess.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000B7 /* Subprocess.swift */; };
+		FF00000000000000000000B4 /* Updater.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000B5 /* Updater.swift */; };
+		FF00000000000000000000B2 /* UpdateTransaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000B3 /* UpdateTransaction.swift */; };
+		FF00000000000000000000B0 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000B1 /* AppSettings.swift */; };
+		FF000000000000000000001F /* BatteryDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0000000000000000000015 /* BatteryDevice.swift */; };
+		FF00000000000000000000E0 /* BatteryCurve.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000E1 /* BatteryCurve.swift */; };
+		FF0000000000000000000020 /* BatteryDataSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0000000000000000000016 /* BatteryDataSource.swift */; };
+		FF0000000000000000000023 /* SamplingEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0000000000000000000019 /* SamplingEngine.swift */; };
+		FF0000000000000000000024 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF000000000000000000001A /* SessionStore.swift */; };
+		FF0000000000000000000025 /* CSVExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF000000000000000000001B /* CSVExporter.swift */; };
+		FF0000000000000000000026 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF000000000000000000001C /* ContentView.swift */; };
+		FF00000000000000000000E2 /* BatteryCurveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000E3 /* BatteryCurveView.swift */; };
+		FF000000000000000000002B /* LibimobiledeviceSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF000000000000000000002A /* LibimobiledeviceSource.swift */; };
+		FF0000000000000000000030 /* PlatformSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF000000000000000000002E /* PlatformSources.swift */; };
+		FF0000000000000000000034 /* BreathingDot.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0000000000000000000035 /* BreathingDot.swift */; };
+		FF00000000000000000000A4 /* XPinStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000A5 /* XPinStyle.swift */; };
+		FF00000000000000000000B8 /* UpdateControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000B9 /* UpdateControls.swift */; };
+		FF0000000000000000000036 /* AutoTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0000000000000000000037 /* AutoTest.swift */; };
+		FF0000000000000000000038 /* PairingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0000000000000000000039 /* PairingSession.swift */; };
+		FF00000000000000000000C0 /* ADB.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000C1 /* ADB.swift */; };
+		FF00000000000000000000C2 /* HDC.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000C3 /* HDC.swift */; };
+		FF00000000000000000000C4 /* WirelessADBServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000C5 /* WirelessADBServer.swift */; };
+		FF000000000000000000003A /* PairingWizardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF000000000000000000003B /* PairingWizardView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		FF0000000000000000000005 /* XPinChargeTest.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = XPinChargeTest.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FF0000000000000000000014 /* XPinChargeTestApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPinChargeTestApp.swift; sourceTree = "<group>"; };
+		FF00000000000000000000B7 /* Subprocess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Subprocess.swift; sourceTree = "<group>"; };
+		FF00000000000000000000B5 /* Updater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Updater.swift; sourceTree = "<group>"; };
+		FF00000000000000000000B3 /* UpdateTransaction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateTransaction.swift; sourceTree = "<group>"; };
+		FF00000000000000000000B1 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
+		FF0000000000000000000015 /* BatteryDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryDevice.swift; sourceTree = "<group>"; };
+		FF00000000000000000000E1 /* BatteryCurve.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryCurve.swift; sourceTree = "<group>"; };
+		FF0000000000000000000016 /* BatteryDataSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryDataSource.swift; sourceTree = "<group>"; };
+		FF0000000000000000000019 /* SamplingEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamplingEngine.swift; sourceTree = "<group>"; };
+		FF000000000000000000001A /* SessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStore.swift; sourceTree = "<group>"; };
+		FF000000000000000000001B /* CSVExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CSVExporter.swift; sourceTree = "<group>"; };
+		FF000000000000000000001C /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		FF00000000000000000000E3 /* BatteryCurveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryCurveView.swift; sourceTree = "<group>"; };
+		FF000000000000000000001D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		FF000000000000000000002A /* LibimobiledeviceSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibimobiledeviceSource.swift; sourceTree = "<group>"; };
+		FF000000000000000000002C /* XPinChargeTest.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = XPinChargeTest.icns; sourceTree = "<group>"; };
+		FF000000000000000000002E /* PlatformSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformSources.swift; sourceTree = "<group>"; };
+		FF0000000000000000000035 /* BreathingDot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BreathingDot.swift; sourceTree = "<group>"; };
+		FF00000000000000000000A5 /* XPinStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPinStyle.swift; sourceTree = "<group>"; };
+		FF00000000000000000000B9 /* UpdateControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateControls.swift; sourceTree = "<group>"; };
+		FF0000000000000000000037 /* AutoTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoTest.swift; sourceTree = "<group>"; };
+		FF0000000000000000000039 /* PairingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingSession.swift; sourceTree = "<group>"; };
+		FF00000000000000000000C1 /* ADB.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ADB.swift; sourceTree = "<group>"; };
+		FF00000000000000000000C3 /* HDC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HDC.swift; sourceTree = "<group>"; };
+		FF00000000000000000000C5 /* WirelessADBServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WirelessADBServer.swift; sourceTree = "<group>"; };
+		FF000000000000000000003B /* PairingWizardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingWizardView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		FF0000000000000000000007 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DD0000000000000000000001,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		FF0000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				FF000000000000000000000F /* XPinChargeTest */,
+				FF0000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		FF0000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				FF0000000000000000000005 /* XPinChargeTest.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		FF000000000000000000000F /* XPinChargeTest */ = {
+			isa = PBXGroup;
+			children = (
+				FF0000000000000000000014 /* XPinChargeTestApp.swift */,
+				FF00000000000000000000B7 /* Subprocess.swift */,
+				FF00000000000000000000B5 /* Updater.swift */,
+				FF00000000000000000000B3 /* UpdateTransaction.swift */,
+				FF00000000000000000000B1 /* AppSettings.swift */,
+				FF0000000000000000000010 /* Models */,
+				FF0000000000000000000011 /* Sources */,
+				FF0000000000000000000012 /* Services */,
+				FF0000000000000000000013 /* Views */,
+				FF0000000000000000000027 /* Resources */,
+				FF000000000000000000001D /* Info.plist */,
+			);
+			path = Sources/XPinChargeTest;
+			sourceTree = "<group>";
+		};
+		FF0000000000000000000010 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				FF0000000000000000000015 /* BatteryDevice.swift */,
+				FF00000000000000000000E1 /* BatteryCurve.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		FF0000000000000000000011 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				FF0000000000000000000016 /* BatteryDataSource.swift */,
+				FF000000000000000000002A /* LibimobiledeviceSource.swift */,
+				FF000000000000000000002E /* PlatformSources.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		FF0000000000000000000012 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				FF0000000000000000000019 /* SamplingEngine.swift */,
+				FF000000000000000000001A /* SessionStore.swift */,
+				FF000000000000000000001B /* CSVExporter.swift */,
+				FF0000000000000000000037 /* AutoTest.swift */,
+				FF0000000000000000000039 /* PairingSession.swift */,
+				FF00000000000000000000C1 /* ADB.swift */,
+				FF00000000000000000000C3 /* HDC.swift */,
+				FF00000000000000000000C5 /* WirelessADBServer.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		FF0000000000000000000013 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				FF000000000000000000001C /* ContentView.swift */,
+				FF00000000000000000000E3 /* BatteryCurveView.swift */,
+				FF0000000000000000000035 /* BreathingDot.swift */,
+				FF00000000000000000000A5 /* XPinStyle.swift */,
+				FF00000000000000000000B9 /* UpdateControls.swift */,
+				FF000000000000000000003B /* PairingWizardView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		FF0000000000000000000027 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				FF000000000000000000002C /* XPinChargeTest.icns */,
+			);
+			path = ../../Resources;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		FF0000000000000000000004 /* XPinChargeTest */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FF000000000000000000000A /* Build configuration list for PBXNativeTarget "XPinChargeTest" */;
+			buildPhases = (
+				FF0000000000000000000006 /* Sources */,
+				FF0000000000000000000007 /* Frameworks */,
+				FF0000000000000000000008 /* Resources */,
+                FF00000000000000000000C0 /* Embed helpers */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = XPinChargeTest;
+			packageProductDependencies = (DD0000000000000000000002,);
+			productName = XPinChargeTest;
+			productReference = FF0000000000000000000005 /* XPinChargeTest.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXShellScriptBuildPhase section */
+        FF00000000000000000000C0 /* Embed helpers */ = {
+            isa = PBXShellScriptBuildPhase;
+            alwaysOutOfDate = 1;
+            buildActionMask = 2147483647;
+            files = ();
+            inputPaths = ();
+            outputPaths = ();
+            name = "Embed helpers";
+            runOnlyForDeploymentPostprocessing = 0;
+            shellPath = /bin/bash;
+            shellScript = "set -e\ncd \"$SRCROOT\"\n./scripts/embed.sh \"$TARGET_BUILD_DIR/$WRAPPER_NAME\"\n";
+        };
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXProject section */
+		FF0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					FF0000000000000000000004 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+				};
+			};
+			buildConfigurationList = FF0000000000000000000009 /* Build configuration list for PBXProject "XPinChargeTest" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				zh_CN,
+				en,
+				Base,
+			);
+			mainGroup = FF0000000000000000000002;
+			productRefGroup = FF0000000000000000000003 /* Products */;
+			projectDirPath = "";
+			packageReferences = (DD0000000000000000000003,);
+			projectRoot = "";
+			targets = (
+				FF0000000000000000000004 /* XPinChargeTest */,
+			);
+		};
+/* End PBXProject section */
+        DD0000000000000000000002 = {isa = XCSwiftPackageProductDependency; productName = XPinCore; };
+        DD0000000000000000000003 = {isa = XCLocalSwiftPackageReference; relativePath = ../XPinCore; };
+
+/* Begin PBXResourcesBuildPhase section */
+		FF0000000000000000000008 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		FF0000000000000000000006 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FF000000000000000000001E /* XPinChargeTestApp.swift in Sources */,
+				FF00000000000000000000B6 /* Subprocess.swift in Sources */,
+				FF00000000000000000000B4 /* Updater.swift in Sources */,
+				FF00000000000000000000B2 /* UpdateTransaction.swift in Sources */,
+				FF00000000000000000000B0 /* AppSettings.swift in Sources */,
+				FF000000000000000000001F /* BatteryDevice.swift in Sources */,
+				FF00000000000000000000E0 /* BatteryCurve.swift in Sources */,
+				FF0000000000000000000020 /* BatteryDataSource.swift in Sources */,
+				FF0000000000000000000023 /* SamplingEngine.swift in Sources */,
+				FF0000000000000000000024 /* SessionStore.swift in Sources */,
+				FF0000000000000000000025 /* CSVExporter.swift in Sources */,
+				FF0000000000000000000026 /* ContentView.swift in Sources */,
+				FF00000000000000000000E2 /* BatteryCurveView.swift in Sources */,
+				FF000000000000000000002B /* LibimobiledeviceSource.swift in Sources */,
+				FF0000000000000000000030 /* PlatformSources.swift in Sources */,
+				FF0000000000000000000034 /* BreathingDot.swift in Sources */,
+				FF00000000000000000000A4 /* XPinStyle.swift in Sources */,
+				FF00000000000000000000B8 /* UpdateControls.swift in Sources */,
+				FF0000000000000000000036 /* AutoTest.swift in Sources */,
+				FF0000000000000000000038 /* PairingSession.swift in Sources */,
+				FF00000000000000000000C0 /* ADB.swift in Sources */,
+				FF00000000000000000000C2 /* HDC.swift in Sources */,
+				FF00000000000000000000C4 /* WirelessADBServer.swift in Sources */,
+				FF000000000000000000003A /* PairingWizardView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		FF000000000000000000000B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				ONLY_ACTIVE_ARCH = YES;
+				OTHER_SWIFT_FLAGS = "-disable-sandbox";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		FF000000000000000000000C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				OTHER_SWIFT_FLAGS = "-disable-sandbox";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		FF000000000000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "-";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = Sources/XPinChargeTest/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.xpin.chargetest;
+				PRODUCT_NAME = XPinChargeTest;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		FF000000000000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "-";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = Sources/XPinChargeTest/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.xpin.chargetest;
+				PRODUCT_NAME = XPinChargeTest;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		FF0000000000000000000009 /* Build configuration list for PBXProject "XPinChargeTest" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF000000000000000000000B /* Debug */,
+				FF000000000000000000000C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FF000000000000000000000A /* Build configuration list for PBXNativeTarget "XPinChargeTest" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF000000000000000000000D /* Debug */,
+				FF000000000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = FF0000000000000000000001 /* Project object */;
+}

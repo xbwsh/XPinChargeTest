@@ -1,0 +1,23 @@
+#!/bin/bash
+# One fake device; the first connection drops on its third request.
+set -eu
+cd "$(dirname "$0")"
+if [[ $1 == -l ]]; then
+    if [[ -e plugged ]]; then echo demo; fi
+    exit 0
+fi
+if [[ $1 == devices ]]; then
+    echo '{"usbComplete":true,"wifiComplete":true,"devices":[{"platform":"iPhone","id":"demo","transport":"USB","state":"device"},{"platform":"iPhone","id":"wifi:demo","transport":"Wi-Fi","state":"device"}]}'
+    exit 0
+fi
+[[ $1 == stream && $2 == demo ]] || exit 1
+echo $$ >>starts
+generation=$(wc -l < starts)
+count=0
+while read -r -n 1 cmd; do
+    [[ $cmd == B ]] || exit 2
+    count=$((count+1))
+    if (( generation == 1 && count == 3 )); then exit 1; fi
+    if [[ -e bad ]]; then printf 'malformed\0'; continue; fi
+    printf 'BatteryCurrentCapacity: %d\nBatteryIsCharging: false\n\0' "$((generation*10+count))"
+done

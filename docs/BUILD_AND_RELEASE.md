@@ -1,0 +1,39 @@
+# 构建、验证与发布
+
+目标为 Apple Silicon、macOS 13 及以上。开发机需要 Xcode 或 Command Line Tools、Rust stable（支持 edition 2024）、Cargo。构建 HDC 还需 Perl、Make 与网络，脚本固定源归档摘要并缓存构建结果。签名使用 OpenSSL 3。最终用户无需安装这些工具。
+
+在工程根目录执行以下命令。
+
+```bash
+./scripts/build-app.sh
+./scripts/test.sh
+./scripts/package-release.sh
+./scripts/check-update.sh
+./scripts/publish-gitee.sh 0.0.1 --check
+```
+
+- `build-app.sh --dev` 构建调试版，正式打包前需重新运行无参数构建。命令行构建是发布入口。Xcode 工程保留，Embed helpers 阶段调用同一套资源与助手构建脚本。
+- `test.sh --smoke` 额外启动一次性测试应用，验证正常替换与回滚。测试标识和更新目录独立。
+- `package-release.sh` 只生成本地文件。它会创建并只读挂载 DMG，验证 ZIP 摘要、更新签名和两份应用的一致性。DMG 用于首次安装，ZIP 与 .zip.sig、.zip.sha256 用于更新。调试符号不随更新包分发。
+- `check-update.sh` 在独立临时目录验证真实 ZIP 的解包与验签，并确认错误签名会被拒绝。
+
+## 版本与密钥
+
+版本在 `Sources/XPinChargeTest/Info.plist` 和 `ios/Cargo.toml` 中同步递增，随后更新 Cargo.lock。更新比较短版本号，单独增加 Build 不触发升级。公钥固定在 Updater.swift。独立私钥保存在本机 `~/.config/xpinchargetest/update-signing-key.pem`，可通过 `XPINCHARGE_UPDATE_SIGNING_KEY` 指定同一密钥的其他位置。请加密备份并保持私密。不要直接换钥，否则已安装的客户端无法验证新版本。更新包签名与 Apple Developer ID 签名、公证是不同的步骤。
+
+## 发布渠道
+
+默认项目为 GitHub 与 Gitee 的 `xbwsh/XPinChargeTest`。可在 Updater.swift、Gitee.swift 与 publish-github.sh 中同步修改。默认直连，可显式配置 `~/Library/Application Support/XPinChargeTest/update-mirrors.txt`。没有公开 Release 时检查更新可能显示 404。
+
+以下命令会对外发布，只在准备好发布时执行。GitHub 需要 gh 登录且远端已有对应标签。Gitee 使用独立的 GITEE_TOKEN 或 ~/.config/xpinchargetest/gitee-token。
+
+```bash
+./scripts/publish-github.sh 0.0.1 --publish "充电测试更新说明"
+./scripts/publish-gitee.sh 0.0.1 "充电测试更新说明" --attach
+```
+
+正式分发前请核对随包许可与源码提供安排，并在独立 Mac 上试装。当前应用使用本地 ad-hoc 签名，未做 Apple 公证。
+
+## iPhone 真机测试
+
+只在有一台可用无线 iPhone 或 iPad 时运行 `./scripts/test-ios-live.sh 60`。它按每秒一轮的目标使用正式应用的 iOS 助手，验证读数时间戳并统计耗时。先拔掉 Mac 数据线。测试不保存会话，不写 CSV。
