@@ -15,6 +15,21 @@ extension TestDevice: LinkDevice {
     var owned: Bool { adbSessionID != nil || hdcOwned == true }
 }
 
+// Presentation only. Preserve the complete transport list for USB guards and cleanup.
+struct ChargeSidebarDevices {
+    let rows: [TestDevice]
+    let wired: Set<String>
+
+    init(available: [TestDevice], active: [TestDevice]) {
+        wired = Set(available.filter { !$0.isWireless }.map(\.physicalID))
+        let wifi = Set(available.filter { $0.isWireless && $0.state == "device" }.map(\.physicalID))
+        rows = available.filter { device in
+            !active.contains { $0.samePhone(as: device) } &&
+                (device.isWireless || !wifi.contains(device.physicalID))
+        }
+    }
+}
+
 struct AppleScan: Decodable {
     let devices: [TestDevice]
     let usbComplete: Bool

@@ -20,6 +20,9 @@ struct ContentView: View {
     @State private var isSaving = false
     @State private var completedSession: TestSession?
     private var handlingFiles: Bool { isSaving || isExporting }
+    @State private var focusedDevice: String?
+    @State private var focusRequest = 0
+    @State private var showHistory = false
     @State private var showWireless = false
 
     private let timeFormatter: DateFormatter = {
@@ -191,69 +194,78 @@ struct ContentView: View {
             }
             .disabled(links.scanning || links.busy)
             .buttonStyle(XPinButton()).padding(.horizontal, 12)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if links.searched && (!links.available.isEmpty || !links.status.isEmpty) {
-                        deviceGroup("可用设备", count: links.available.count) {
-                            if !links.status.isEmpty { Text(links.status).font(.caption).foregroundStyle(XPin.warning) }
-                            ForEach(links.available, id: \.rowID) { d in
-                                DiscoveryRow(device: d, monitored: links.active.values.contains { $0.samePhone(as: d) },
-                                    ready: links.available.contains { $0.isWireless && $0.samePhone(as: d) && $0.state == "device" },
-                                    disconnecting: links.disconnecting == d.rowID,
-                                    select: { prepare(d) }, disconnect: { disconnect(d) })
-                                    .disabled(links.busy || links.scanning)
-                            }
-                        }
-                        Divider()
-                    }
-                    deviceGroup("已连接", count: monitoredDevices.count, live: true) {
-                        if monitoredDevices.isEmpty { emptyRow("暂无已连接设备") }
-                        ForEach(monitoredDevices) { device in deviceRow(device) }
-                    }
-                    if !links.offlinePeers.isEmpty {
-                        Divider()
-                        deviceGroup("历史设备", count: links.offlinePeers.count) {
-                            ChargeHistory(links: links) { peer in
-                                Task {
-                                    do { prepare(try await links.reconnect(peer)) }
-                                    catch { notify(error.localizedDescription) }
-                                }
-                            }
-                        }
-                    }
-                    if !sessions.isEmpty {
-                        Divider()
-                        deviceGroup("测试记录", count: sessions.count) {
-                            ForEach(sessions) { entry in historyRow(entry) }
-                        }
-                    }
-                }.motion(links.available.map(\.rowID)).motion(links.active.keys.sorted())
-                    .padding(.horizontal, 10).padding(.vertical, 24)
-            }
+            deviceSections
             Rectangle().fill(XPin.line).frame(height: 1)
             footer
         }
         .frame(width: 256).background(XPin.rail)
     }
 
-    private func emptyRow(_ text: String) -> some View {
-        Text(text).font(.system(size: 12)).foregroundStyle(XPin.muted.opacity(0.78))
-            .padding(.horizontal, 9).frame(height: 32)
+    private var deviceSections: some View {
+        let devices = ChargeSidebarDevices(available: links.available, active: Array(links.active.values))
+        let online = devices.rows.filter { $0.state == "device" }
+        let checking = devices.rows.filter { $0.state != "device" }
+        let joined = monitoredDevices
+        let live = engine.state == .running ? joined : []
+        let peers = links.offlinePeers
+        return DeviceSections(connected: joined.map { "active:" + $0.id } + online.map(\.rowID),
+                              checking: checking.map(\.rowID), peers: peers, live: live.map(\.id),
+                              saved: sessions.map(\.id.uuidString), message: links.status,
+                              showHistory: $showHistory) {
+            ForEach(joined) { device in
+                deviceRow(device).sidebarTransition()
+            }
+            discoveryRows(online, wired: devices.wired)
+            if !checking.isEmpty {
+                Text("待授权或离线 · \(checking.count)").font(.caption)
+                    .foregroundStyle(XPin.warning).padding(.horizontal, 9).frame(height: 21)
+                discoveryRows(checking, wired: devices.wired)
+            }
+        } peer: { peer in
+            historyCard(peer)
+        } browser: {
+            DeviceHistorySearch(peers: peers) { peer in historyCard(peer) }
+                .padding(16).frame(width: 360, height: 460)
+        } monitoring: {
+            ForEach(live) { device in
+                Button {
+                    focus(device.id)
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(device.deviceName).font(.system(size: 13, weight: .semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Image(systemName: "waveform")
+                            Text(isOffline(device) ? "离线" : device.levelText)
+                            Spacer()
+                            Text(formatDuration(engine.elapsedSeconds)).monospacedDigit()
+                        }.font(.caption).foregroundStyle(isOffline(device) ? XPin.warning : XPin.brand)
+                    }.padding(.horizontal, 11).frame(minHeight: 58).contentShape(Rectangle())
+                }.buttonStyle(.plain).sidebarHighlight(selected: focusedDevice == device.id).sidebarTransition()
+            }
+        } records: {
+            ForEach(sessions) { entry in historyRow(entry).sidebarHighlight().sidebarTransition() }
+        } tools: { EmptyView() }
     }
 
-    private func deviceGroup<Rows: View>(_ title: String, count: Int, live: Bool = false,
-                                          @ViewBuilder rows: () -> Rows) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 7) {
-                Text(title).font(.system(size: 13, weight: .semibold))
-                Text(String(count)).font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .padding(.horizontal, 6).frame(height: 17)
-                    .background(Color.primary.opacity(0.065), in: Capsule())
-                Spacer()
-            }
-            .foregroundStyle(live && count > 0 ? XPin.brand : XPin.muted).padding(.horizontal, 9)
-            rows()
+    private func discoveryRows(_ devices: [TestDevice], wired: Set<String>) -> some View {
+        ForEach(devices, id: \.rowID) { device in
+            DiscoveryRow(device: device, ready: device.isWireless && wired.contains(device.physicalID),
+                         disconnecting: links.disconnecting == device.rowID,
+                         select: { prepare(device) }, disconnect: { disconnect(device) })
+                .disabled(links.busy || links.scanning).sidebarHighlight().sidebarTransition()
         }
+    }
+
+    private func historyCard(_ peer: WirelessPeer) -> some View {
+        HistoryCard(peer, status: links.availabilityFor(peer), blocked: links.scanning || links.busy,
+            reconnect: {
+                showHistory = false
+                Task {
+                    do { prepare(try await links.reconnect(peer)) }
+                    catch { notify(error.localizedDescription) }
+                }
+            }, forget: { links.refreshHistory(forgetting: [peer.id]) })
     }
 
     private var footer: some View {
@@ -308,18 +320,28 @@ struct ContentView: View {
         }.buttonStyle(.plain).font(.system(size: 12)).padding(.horizontal, 9).padding(.vertical, 6)
     }
 
+    private func focus(_ id: String) {
+        focusedDevice = id
+        focusRequest &+= 1
+    }
+
     private func deviceRow(_ device: BatteryDevice) -> some View {
         let offline = isOffline(device)
 
         return HStack(spacing: 7) {
-            Image(systemName: device.isIOS ? "iphone" : "smartphone").font(.title2).foregroundStyle(XPin.muted)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(device.deviceName).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
-                if let target = links.active[device.id] { CaptureNotice(target.physicalID) }
-                Text(sourceName(for: device.sourceID) + (offline ? " · 离线" : " · " + device.levelText))
-                    .font(.caption).foregroundStyle(offline ? XPin.warning : XPin.muted)
+            Button { focus(device.id) } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(device.deviceName).font(.system(size: 13, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let target = links.active[device.id] { CaptureNotice(target.physicalID) }
+                    HStack(spacing: 4) {
+                        if engine.state == .running { Image(systemName: "waveform").foregroundStyle(XPin.brand) }
+                        Text(sourceName(for: device.sourceID))
+                        Image(systemName: "wifi")
+                        Text(offline ? "离线" : "Wi-Fi · " + device.levelText)
+                    }.font(.caption).foregroundStyle(offline ? XPin.warning : XPin.muted)
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
             if offline {
                 Button("重连") {
                     Task {
@@ -336,7 +358,8 @@ struct ContentView: View {
                         .disabled(links.busy || links.scanning)
                 }
             }
-        }.buttonStyle(.plain).padding(.horizontal, 9).frame(minHeight: 52)
+        }.buttonStyle(.plain).padding(.horizontal, 11).padding(.vertical, 7).frame(minHeight: 58)
+            .sidebarHighlight(selected: focusedDevice == device.id)
     }
 
     private func isOffline(_ device: BatteryDevice) -> Bool {
@@ -511,7 +534,8 @@ struct ContentView: View {
                     stat("异常样本", String(engine.staleSampleCount), warn: true)
                 }
             }.buttonStyle(XPinButton(fill: XPin.brand)).disabled(handlingFiles)
-            ScrollView {
+            ScrollViewReader { reader in
+                ScrollView {
                 LazyVStack(spacing: 12) {
                     if monitoredDevices.isEmpty {
                         Text("设备已移出，仍可结束测试并导出已采集的数据。")
@@ -524,9 +548,13 @@ struct ContentView: View {
                             deviceTableBlock(device).frame(width: 260)
                             Divider()
                             deviceStatusCell(device).frame(width: 112, alignment: .trailing)
-                        }.frame(minHeight: 136, alignment: .top).xpinCard()
+                        }.frame(minHeight: 136, alignment: .top).xpinCard().id(device.id)
                     }
                 }.padding(1)
+                }
+                .onChange(of: focusRequest) { _ in
+                    if let focusedDevice { reader.scrollTo(focusedDevice, anchor: .top) }
+                }
             }
         }
         .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)

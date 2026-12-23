@@ -9,7 +9,7 @@
 ./scripts/test.sh
 ./scripts/package-release.sh
 ./scripts/check-update.sh
-./scripts/publish-gitee.sh 0.0.1 --check
+./scripts/publish-gitee.sh 0.0.2 --check
 ```
 
 - `build-app.sh --dev` 构建调试版，正式打包前需重新运行无参数构建。命令行构建是发布入口。Xcode 工程保留，Embed helpers 阶段调用同一套资源与助手构建脚本。
@@ -28,8 +28,8 @@
 以下命令会对外发布，只在准备好发布时执行。GitHub 需要 gh 登录且远端已有对应标签。Gitee 使用独立的 GITEE_TOKEN 或 ~/.config/xpinchargetest/gitee-token。
 
 ```bash
-./scripts/publish-github.sh 0.0.1 --publish "充电测试更新说明"
-./scripts/publish-gitee.sh 0.0.1 "充电测试更新说明" --attach
+./scripts/publish-github.sh 0.0.2 --publish "充电测试更新说明"
+./scripts/publish-gitee.sh 0.0.2 "充电测试更新说明" --attach
 ```
 
 正式分发前请核对随包许可与源码提供安排，并在独立 Mac 上试装。当前应用使用本地 ad-hoc 签名，未做 Apple 公证。

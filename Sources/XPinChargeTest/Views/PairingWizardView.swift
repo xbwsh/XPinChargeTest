@@ -51,7 +51,6 @@ struct WirelessPanel: View {
 
 struct DiscoveryRow: View {
     let device: TestDevice
-    let monitored: Bool
     let ready: Bool
     let disconnecting: Bool
     let select: () -> Void
@@ -72,19 +71,19 @@ struct DiscoveryRow: View {
                 } else {
                     if device.state != "device" {
                         Text(device.state == "unauthorized" ? "待授权" : "离线").foregroundStyle(XPin.warning)
-                    } else if monitored {
-                        Text("监控中").foregroundStyle(XPin.brand)
-                    } else if ready && !device.isWireless {
-                        Text("可拔线").connectionBadge()
                     } else {
                         Button(action: select) {
-                            Label(device.isWireless ? "连接" : "转无线", systemImage: "wifi").connectionBadge()
+                            if ready {
+                                Text("可拔线").connectionBadge()
+                            } else {
+                                Label(device.isWireless ? "连接" : "转无线", systemImage: "wifi").connectionBadge()
+                            }
                         }
                     }
                     ChargeDisconnect(device: device, action: disconnect)
                 }
             }.font(.system(size: 11)).foregroundStyle(XPin.muted)
-        }.buttonStyle(.plain).padding(.horizontal, 9).padding(.vertical, 6)
+        }.buttonStyle(.plain).padding(.horizontal, 11).padding(.vertical, 7).frame(minHeight: 58)
     }
 }
 
@@ -108,36 +107,5 @@ struct ChargeDisconnect: View {
                     }
                 }.padding(16).frame(width: 280)
             }
-    }
-}
-
-struct ChargeHistory: View {
-    @ObservedObject var links: PairingSession
-    let reconnect: (WirelessPeer) -> Void
-    @State private var browser = false
-    @State private var query = ""
-
-    private func row(_ peer: WirelessPeer) -> some View {
-        HistoryCard(peer, status: links.availabilityFor(peer), blocked: links.scanning || links.busy,
-            reconnect: { browser = false; reconnect(peer) },
-            forget: { links.refreshHistory(forgetting: [peer.id]) })
-    }
-
-    var body: some View {
-        let peers = links.offlinePeers
-        ForEach(Array(peers.prefix(5))) { peer in row(peer) }
-        if peers.count > 5 {
-            Button("查看全部历史设备") { query = ""; browser = true }
-                .popover(isPresented: $browser, arrowEdge: .trailing) {
-                    VStack {
-                        TextField("搜索设备名称、平台或地址", text: $query)
-                        ScrollView {
-                            LazyVStack {
-                                ForEach(peers.filter { $0.matches(query) }) { peer in row(peer) }
-                            }
-                        }
-                    }.padding().frame(width: 350, height: 420)
-                }
-        }
     }
 }

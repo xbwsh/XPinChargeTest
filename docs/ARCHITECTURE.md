@@ -1,4 +1,4 @@
-# XPinChargeTest 0.0.1 工程结构
+# XPinChargeTest 0.0.2 工程结构
 
 | 位置 | 职责 |
 |---|---|

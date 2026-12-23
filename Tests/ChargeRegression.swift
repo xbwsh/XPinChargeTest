@@ -201,6 +201,12 @@ struct ChargeRegression {
         let hs = await hdc.refresh()
         precondition(hs.devices.first?.batteryLevel == 42 && hs.devices.first?.chargingState == .charging)
         let wireless = TestDevice(id: "192.168.1.3:5555", state: "device", transport: "Wi-Fi", hardwareSerial: "demo")
+        let paired = ChargeSidebarDevices(available: [usb, wireless], active: [])
+        precondition(paired.rows == [wireless] && paired.wired.contains(wireless.physicalID))
+        precondition(ChargeSidebarDevices(available: [usb], active: [wireless]).rows.isEmpty)
+        precondition(ChargeSidebarDevices(available: [usb], active: []).rows == [usb])
+        precondition(ChargeSidebarDevices(available: harmony, active: [wireless]).rows.count == 2)
+
         precondition(wireless.samePhone(as: usb))
         try await adb.attach(wireless) { "level: 73\nstatus: 2\nAC powered: true" }
         let reading = await adb.refresh()
