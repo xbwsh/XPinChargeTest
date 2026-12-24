@@ -7,37 +7,26 @@ import UniformTypeIdentifiers
 struct UpdateControls: View {
     @ObservedObject var engine: SamplingEngine
     let handlingFiles: Bool
-    @Binding var appearance: XPinAppearance
+    let noDevices: Bool
+    let diagnostics: @MainActor () -> ConnectionDiagnostics
     private var busy: Bool { handlingFiles || engine.state == .running || engine.state == .paused }
 
-    @State private var checkingUpdate = false
-    @State private var preparingUpdate = false
-    @State private var preparingStage = ""
-    @State private var updateProgress: Double?
-    @State private var availableRelease: UpdateRelease?
-    @State private var pendingPrepared: PreparedUpdate?
-    @State private var updateNotice: UpdateNotice?
-    @State private var updateCheckResult: UpdateCheckResult?
-    @State private var showUpdatePopover = false
+    @ChargeState private var checkingUpdate = false
+    @ChargeState private var preparingUpdate = false
+    @ChargeState private var preparingStage = ""
+    @ChargeState private var updateProgress: Double?
+    @ChargeState private var availableRelease: UpdateRelease?
+    @ChargeState private var pendingPrepared: PreparedUpdate?
+    @ChargeState private var updateNotice: UpdateNotice?
+    @ChargeState private var updateCheckResult: UpdateCheckResult?
+    @ChargeState private var showUpdatePopover = false
 
     var body: some View {
         HStack(spacing: 8) {
-            VersionInfoButton(checking: checkingUpdate || preparingUpdate) {
+            SidebarSettings(checking: checkingUpdate || preparingUpdate) {
                 Task { await checkForUpdates(manual: true) }
             }
-            Menu {
-                Picker("外观", selection: $appearance) {
-                    ForEach(XPinAppearance.allCases, id: \.self) { mode in
-                        Label(mode.label, systemImage: mode.icon).tag(mode)
-                    }
-                }.pickerStyle(.inline)
-            } label: {
-                Image(systemName: appearance.icon).foregroundStyle(XPin.brand).frame(width: 20, height: 24)
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .foregroundStyle(XPin.brand).tint(XPin.brand)
-            .help("外观 · " + appearance.label).accessibilityLabel("外观")
-            .accessibilityValue(appearance.label)
+            ConnectionDiagnosticsButton(empty: noDevices, snapshot: diagnostics)
             Spacer(minLength: 2)
             Button {
                 Task { await handleUpdateButton() }
@@ -192,15 +181,13 @@ struct UpdateControls: View {
                             showUpdatePopover = false
                             Task { await startUpdate(release) }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(XPin.brand)
+                        .xpinPrimaryAction()
                     } else {
                         Button("前往下载") {
                             showUpdatePopover = false
                             NSWorkspace.shared.open(release.pageURL)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(XPin.brand)
+                        .xpinPrimaryAction()
                     }
                 }
             } else {

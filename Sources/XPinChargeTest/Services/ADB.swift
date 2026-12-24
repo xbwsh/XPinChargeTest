@@ -276,6 +276,11 @@ struct ADB: Sendable, AndroidLink {
         }
     }
 
+    func recover(_ link: WirelessRecovery) async -> [TestDevice] {
+        await wireless.retry(link)
+        return (try? await verifiedTransports(link.address)) ?? []
+    }
+
     func advertisedServices() async -> String {
         (try? await run(["mdns", "services"], timeout: 3)) ?? ""
     }

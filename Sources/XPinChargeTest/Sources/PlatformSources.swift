@@ -37,9 +37,14 @@ final class WirelessSource: BatteryDataSource {
             acPowered: result.ac, lastUpdate: Date(), sourceID: id)
     }
 
-    func attach(_ device: TestDevice, read: @escaping Reader) async throws {
+    func attach(_ device: TestDevice, replacing previous: TestDevice? = nil, read: @escaping Reader) async throws {
+        let token = lock.withLock { entries[device.id]?.token }
         let first = try await sample(device, read: read)
-        lock.withLock { entries[device.id] = Entry(device: device, read: read, last: first) }
+        try Task.checkCancellation()
+        try lock.withLock {
+            if let previous, entries[device.id]?.device != previous || entries[device.id]?.token != token { throw CancellationError() }
+            entries[device.id] = Entry(device: device, read: read, last: first)
+        }
     }
 
     func refresh() async -> SourceSnapshot {

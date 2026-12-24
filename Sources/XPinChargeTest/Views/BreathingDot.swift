@@ -4,7 +4,7 @@ import SwiftUI
 struct BreathingDot: View {
     var color: Color = .green
     var size: CGFloat = 8
-    @State private var breathing = false
+    @ChargeState private var breathing = false
 
     var body: some View {
         Circle()

@@ -20,12 +20,24 @@ struct ChargeSidebarDevices {
     let rows: [TestDevice]
     let wired: Set<String>
 
-    init(available: [TestDevice], active: [TestDevice]) {
+    init(available: [TestDevice], active: [TestDevice], history: [WirelessPeer] = []) {
         wired = Set(available.filter { !$0.isWireless }.map(\.physicalID))
-        let wifi = Set(available.filter { $0.isWireless && $0.state == "device" }.map(\.physicalID))
-        rows = available.filter { device in
-            !active.contains { $0.samePhone(as: device) } &&
-                (device.isWireless || !wifi.contains(device.physicalID))
+        let known = Set(history.map(\.id))
+        var visible: [TestDevice] = []
+        for device in available where !active.contains(where: { $0.samePhone(as: device) }) {
+            if device.state == "offline", let id = ConnectionHistory.sidebarIdentity(device), known.contains(id) {
+                continue
+            }
+            if let index = visible.firstIndex(where: { $0.samePhone(as: device) }) {
+                if rank(device) > rank(visible[index]) { visible[index] = device }
+            } else {
+                visible.append(device)
+            }
+        }
+        rows = visible
+
+        func rank(_ device: TestDevice) -> (Int, Int) {
+            (device.state == "device" ? 2 : device.state == "unauthorized" ? 1 : 0, device.isWireless ? 1 : 0)
         }
     }
 }
@@ -56,6 +68,8 @@ final class PairingSession: ObservableObject {
     @Published var pauseReason: String?
     @Published private(set) var disconnecting: String?
     private let store: WirelessHistoryStore
+    private var connections = ConnectionHistory()
+    private var detachedRows: [String: String] = [:]
     private var checks: [String: RetrySchedule] = [:]
     private var pendingLeases: [DeviceLease] = []
     @Published var pending: TestDevice? {
@@ -106,7 +120,7 @@ final class PairingSession: ObservableObject {
     func search(manual: Bool) async {
         guard !busy, !scanning, pending == nil else { return }
         refreshHistory()
-        if manual { hidden.removeAll(); checks.removeAll() }
+        if manual { hidden.removeAll(); detachedRows.removeAll(); checks.removeAll() }
         await scan(manual: manual, background: !manual)
     }
 
@@ -155,12 +169,19 @@ final class PairingSession: ObservableObject {
         incompletePlatforms = incomplete
         if devices != unique { devices = unique }
         status = issues.joined(separator: "\n")
+        let arrivals = connections.arrivals(Array(active.values) + available, incomplete: incomplete)
+        if !arrivals.isEmpty {
+            for peer in arrivals {
+                checks[peer.id] = nil
+                availability[peer.id] = nil
+            }
+            refreshHistory(adding: arrivals)
+        }
         if devices.isEmpty && active.isEmpty && status.isEmpty { status = "未找到设备，请解锁手机并检查授权或 Wi-Fi。" }
     }
 
     var offlinePeers: [WirelessPeer] {
-        let activeIDs = Set((Array(active.values) + available).compactMap { WirelessPeer($0)?.id })
-        return history.filter { !activeIDs.contains($0.id) }
+        ConnectionHistory.offline(history, connected: Array(active.values) + available)
     }
 
     func refreshHistory(adding: [WirelessPeer] = [], forgetting: Set<String> = []) {
@@ -171,19 +192,36 @@ final class PairingSession: ObservableObject {
     }
 
     func availabilityFor(_ peer: WirelessPeer) -> LinkAvailability {
-        if availability[peer.id] == .connecting { return .connecting }
-        if devices.contains(where: { WirelessPeer($0)?.id == peer.id && hidden.contains($0.rowID) }) { return .detached }
-        if peer.platform != .iPhone && devices.contains(where: { !$0.isWireless && $0.platform == peer.platform &&
-            ($0.hardwareSerial ?? $0.key) == peer.serial && $0.state == "device" }) { return .usbReady }
-        return availability[peer.id] ?? .unknown
+        ConnectionHistory.status(peer, last: availability[peer.id], detached: detachedRows[peer.id] != nil)
     }
 
-    private func checkHistory(_ engine: SamplingEngine) async {
+    func recheck(_ peer: WirelessPeer, engine: SamplingEngine) async {
+        guard !busy, !scanning, pending == nil, offlinePeers.contains(peer) else { return }
+        if peer.platform == .iPhone { known.insert(peer.serial) }
+        if let row = detachedRows.removeValue(forKey: peer.id) { hidden.remove(row) }
+        checks[peer.id] = nil
+        await scan(manual: false)
+        await checkHistory(engine, only: peer.id)
+    }
+
+    private func checkHistory(_ engine: SamplingEngine, only: String? = nil) async {
         let now = ProcessInfo.processInfo.systemUptime
-        for peer in offlinePeers.prefix(5) where peer.platform != .iPhone {
+        guard engine.state != .running else { return }
+        let peers = only.map { id in offlinePeers.filter { $0.id == id } } ?? Array(offlinePeers.prefix(5))
+        let services = peers.contains { $0.platform == .android && now >= (checks[$0.id]?.next ?? 0) }
+            ? await adb?.advertisedServices() ?? "" : ""
+        for peer in peers {
             guard !Task.isCancelled, !busy, !scanning, pending == nil, engine.state != .running else { return }
-            guard now >= (checks[peer.id]?.next ?? 0), !devices.contains(where: { WirelessPeer($0)?.id == peer.id }),
-                  let endpoint = peer.endpoint(services: "") else { continue }
+            guard now >= (checks[peer.id]?.next ?? 0), !devices.contains(where: { WirelessPeer($0)?.id == peer.id }) else { continue }
+            let endpoint: String
+            switch ConnectionHistory.probe(peer, services: services, visible: devices) {
+            case .result(let state):
+                checks[peer.id, default: RetrySchedule()].update(now: now, reachable: false)
+                availability[peer.id] = state
+                continue
+            case .endpoint(let address):
+                endpoint = address
+            }
             let token = revision
             let reachable = await LinkProbe.reachable(endpoint)
             guard token == revision, !Task.isCancelled, history.contains(peer) else { return }
@@ -220,6 +258,7 @@ final class PairingSession: ObservableObject {
             throw CommandError.failed("未找到原设备，请检查无线调试、信任状态和 Wi-Fi。")
         }
         hidden.remove(target.rowID)
+        detachedRows[peer.id] = nil
         devices.removeAll { $0.rowID == target.rowID }
         devices.append(target)
         availability[peer.id] = .reachable
@@ -307,13 +346,52 @@ final class PairingSession: ObservableObject {
         }
     }
 
+    @Published private(set) var recoveringKey: String?
+    private var misses: [String: Int] = [:]
+
+    // Rebind only an existing reader on our private ADB server. Never change
+    // the selected devices, their leases, or the recording key during recovery.
+    private func recoverReaders(_ engine: SamplingEngine) async {
+        guard let adb, let source = engine.source(for: "adb") as? WirelessSource else { return }
+        let token = revision
+        for (key, device) in active {
+            guard !Task.isCancelled, token == revision, !busy, engine.state == .running else { return }
+            guard let link = WirelessRecovery(device, session: device.adbSessionID, transport: device.transportID) else { continue }
+            if engine.devices.contains(where: { $0.id == key && $0.lastUpdate != nil && $0.batteryLevel >= 0 }) {
+                misses[key] = nil
+                continue
+            }
+            let count = (misses[key] ?? 0) + 1
+            misses[key] = count
+            recoveringKey = key
+            defer { recoveringKey = nil }
+            guard var candidates = try? await adb.verifiedTransports(key), token == revision,
+                  !Task.isCancelled, engine.state == .running else { continue }
+            if link.shouldRetry(misses: count, visible: candidates) {
+                candidates = await adb.recover(link)
+            }
+            guard let target = candidates.first(where: {
+                link.accepts($0, session: $0.adbSessionID, transport: $0.transportID)
+            }), target.transportID != device.transportID, token == revision,
+                engine.state == .running, !Task.isCancelled else { continue }
+            let pinned = adb.pinned(to: target)
+            do {
+                try await source.attach(target, replacing: device) {
+                    try await pinned.shell(target.id, "dumpsys battery", timeout: 3)
+                }
+                if active[key] == device { active[key] = target }
+            } catch { continue }
+        }
+    }
+
     func watch(_ engine: SamplingEngine) async {
         await search(manual: false)
         await checkHistory(engine)
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .seconds(engine.state == .running ? 15 : 10)) }
+            do { try await Task.sleep(for: .seconds(engine.state == .running ? 3 : 10)) }
             catch { return }
-            if engine.state == .running { refreshHistory(); continue }
+            if engine.state == .running { refreshHistory(); await recoverReaders(engine); continue }
+            misses.removeAll()
             await search(manual: false)
             await checkHistory(engine)
         }
@@ -441,6 +519,7 @@ final class PairingSession: ObservableObject {
             }
         } else { throw CommandError.failed("缺少设备工具。") }
         if let peer = WirelessPeer(d) {
+            detachedRows[peer.id] = nil
             refreshHistory(adding: [peer])
             availability[peer.id] = .reachable
         }
@@ -451,6 +530,7 @@ final class PairingSession: ObservableObject {
             return
         }
         leases[d.key] = held
+        misses[d.key] = nil
         active[d.key] = d
         updatePresence(engine.state == .running)
         engine.chooseDevices(engine.selectedDeviceIDs.union([d.key]))
@@ -498,7 +578,10 @@ final class PairingSession: ObservableObject {
             if d.hdcOwned == true { try await hdc?.disconnect(d) }
         } catch { failure = error }
         hidden.insert(d.rowID)
-        if let peer = WirelessPeer(d) { availability[peer.id] = .detached }
+        if let peer = WirelessPeer.verified(d) {
+            detachedRows[peer.id] = d.rowID
+            availability[peer.id] = .detached
+        }
         if active[d.key]?.rowID == d.rowID {
             active[d.key] = nil
             engine.chooseDevices(engine.selectedDeviceIDs.subtracting([d.key]))
@@ -507,6 +590,7 @@ final class PairingSession: ObservableObject {
             }
             await engine.refreshOnce()
         }
+        _ = connections.arrivals(Array(active.values) + available)
         if let failure { throw CommandError.failed("已从应用移除，未确认无线通道已断开。 " + failure.localizedDescription) }
     }
 

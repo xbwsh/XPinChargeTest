@@ -9,10 +9,11 @@
 ./scripts/test.sh
 ./scripts/package-release.sh
 ./scripts/check-update.sh
-./scripts/publish-gitee.sh 0.0.5 --check
+./scripts/publish-gitee.sh 0.0.6 --check
 ```
 
-- `build-app.sh --dev` 构建调试版，正式打包前需重新运行无参数构建。命令行构建是发布入口。Xcode 工程保留，Embed helpers 阶段调用同一套资源与助手构建脚本。
+- `./scripts/build-app.sh --dev` 构建调试版并自动同步到 `/Applications/XPinChargeTest.app`，同时保留 `dist/` 中的应用和调试符号。同步失败时命令返回错误，已有同名正式版时会停止。应用正在运行时，完成测试后重新打开即可。
+- `../XPinCore/update-dev.sh` 依次更新性能版和充电版。正式打包前需重新运行无参数构建，该构建不会自动安装。命令行构建是发布入口。Xcode 工程保留，Embed helpers 阶段调用同一套资源与助手构建脚本。
 - `test.sh --smoke` 额外启动一次性测试应用，验证正常替换与回滚。测试标识和更新目录独立。
 - `package-release.sh` 只生成本地文件。它会创建并只读挂载 DMG，验证 ZIP 摘要、更新签名和两份应用的一致性。DMG 用于首次安装，ZIP 与 .zip.sig、.zip.sha256 用于更新。调试符号不随更新包分发。
 - `check-update.sh` 在独立临时目录验证真实 ZIP 的解包与验签，并确认错误签名会被拒绝。
@@ -28,8 +29,8 @@
 以下命令会对外发布，只在准备好发布时执行。GitHub 需要 gh 登录且远端已有对应标签。Gitee 使用独立的 GITEE_TOKEN 或 ~/.config/xpinchargetest/gitee-token。
 
 ```bash
-./scripts/publish-github.sh 0.0.5 --publish "充电测试更新说明"
-./scripts/publish-gitee.sh 0.0.5 "充电测试更新说明" --attach
+./scripts/publish-github.sh 0.0.6 --publish "充电测试更新说明"
+./scripts/publish-gitee.sh 0.0.6 "充电测试更新说明" --attach
 ```
 
 正式分发前请核对随包许可与源码提供安排，并在独立 Mac 上试装。当前应用使用本地 ad-hoc 签名，未做 Apple 公证。

@@ -2,28 +2,39 @@ import XPinCore
 import SwiftUI
 import AppKit
 
+// Select the property wrapper on Command Line Tools without the SwiftUI State macro.
+typealias ChargeState<Value> = SwiftUI.State<Value>
+
 struct ContentView: View {
     @StateObject private var engine = SamplingEngine(sources: [
         LibimobiledeviceSource(), WirelessSource("adb"), WirelessSource("hdc")
     ])
-    @State private var viewedSession: TestSession?
-    @State private var sessions: [HistoryEntry] = []
-    @State private var alertRoute: AlertRoute?
+    @ChargeState private var loadingRecord: UUID?
+    @ChargeState private var previewID: UUID?
+    @ChargeState private var pendingHeaderDeletion: UUID?
+    private var selectedHistory: UUID? { previewID ?? viewedSession?.id }
+    private var recordBusy: Bool { handlingFiles || loadingRecord != nil || previewID != nil }
+    @ChargeState private var pendingDeletion: UUID?
+    @ChargeState private var viewedSession: TestSession?
+    // Keep export progress separate from immutable recordings. Absent entries predate tracking.
+    @ChargeState private var csvProgress = UserDefaults.standard.dictionary(forKey: "sidebar.csvProgress") as? [String: [Int]] ?? [:]
+    @ChargeState private var sessions: [HistoryEntry] = []
+    @ChargeState private var alertRoute: AlertRoute?
     @AppStorage("appAppearance") private var appearance = XPinAppearance.system
     @StateObject private var links = PairingSession()
-    @State private var toastMessage: String?
-    @State private var toastIcon: String = "checkmark.circle.fill"
-    @State private var toastShowsSpinner = false
-    @State private var toastTask: Task<Void, Never>?
-    @State private var isExporting = false
-    @State private var loadingDraft = true
-    @State private var isSaving = false
-    @State private var completedSession: TestSession?
+    @ChargeState private var toastMessage: String?
+    @ChargeState private var toastIcon: String = "checkmark.circle.fill"
+    @ChargeState private var toastShowsSpinner = false
+    @ChargeState private var toastTask: Task<Void, Never>?
+    @ChargeState private var isExporting = false
+    @ChargeState private var loadingDraft = true
+    @ChargeState private var isSaving = false
+    @ChargeState private var completedSession: TestSession?
     private var handlingFiles: Bool { isSaving || isExporting }
-    @State private var focusedDevice: String?
-    @State private var focusRequest = 0
-    @State private var showHistory = false
-    @State private var showWireless = false
+    @ChargeState private var focusedDevice: String?
+    @ChargeState private var focusRequest = 0
+    @ChargeState private var showHistory = false
+    @ChargeState private var showWireless = false
 
     private let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -34,8 +45,9 @@ struct ContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-            Rectangle().fill(XPin.line).frame(width: 1)
-            if monitoredDevices.isEmpty && completedSession == nil && engine.state != .running && engine.state != .paused {
+            if let session = viewedSession, let entry = sessions.first(where: { $0.id == session.id }) {
+                historyPane(session, entry: entry).id(session.id)
+            } else if monitoredDevices.isEmpty && completedSession == nil && engine.state != .running && engine.state != .paused {
                 PairingGuide(hasHDC: links.hasHDC, search: scanDevices, wireless: { showWireless = true })
                     .disabled(links.busy || links.scanning)
             } else {
@@ -56,7 +68,6 @@ struct ContentView: View {
                     if toastShowsSpinner {
                         ProgressView()
                             .controlSize(.small)
-                            .tint(.white)
                             .frame(width: 14, height: 14)
                     } else {
                         Image(systemName: toastIcon)
@@ -65,19 +76,26 @@ struct ContentView: View {
                     Text(toastMessage)
                         .font(.system(size: 12, weight: .medium))
                 }
-                .foregroundStyle(.white)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(Color.black.opacity(0.82))
-                .cornerRadius(9)
+                .xpinToast()
                 .padding(.top, 18)
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .allowsHitTesting(false)
             }
         }
-        .animation(.easeInOut(duration: 0.22), value: toastMessage)
-        .sheet(item: $viewedSession) { session in
-            BatteryCurveView(session: session)
+        .motion(toastMessage, duration: 0.22)
+        .task(id: previewID) { [id = previewID] in
+            guard let id else { return }
+            do {
+                let session = try await SessionStore.shared.load(id)
+                guard !Task.isCancelled, previewID == id else { return }
+                viewedSession = session
+            } catch {
+                guard !Task.isCancelled, previewID == id else { return }
+                notify("无法读取这份测试记录。\n\(error.localizedDescription)")
+            }
+            previewID = nil
         }
         .sheet(item: $links.pending) { target in
             VStack(spacing: 16) {
@@ -115,11 +133,11 @@ struct ContentView: View {
                     engine.state == .running || engine.state == .paused
                 }
             }
-            // 历史会话在后台加载解码，不阻塞启动
-            sessions = await SessionStore.shared.loadHistory()
+            async let history = SessionStore.shared.loadHistory()
             await engine.refreshOnce()
             // 若上次测试未正常结束，提示恢复草稿数据
             let savedDraft = await Task.detached(priority: .utility) { SessionStore.shared.loadDraft() }.value
+            sessions = await history
             loadingDraft = false
             if let draft = savedDraft, !draft.samples.isEmpty {
                 alertRoute = .draft(draft)
@@ -146,14 +164,11 @@ struct ContentView: View {
         switch route {
         case .message(let text):
             return Alert(title: Text("提示"), message: Text(text), dismissButton: .default(Text("好")))
-        case .confirm(let title, let message, let confirmTitle, let destructive, let kind):
-            let primary: Alert.Button = destructive
-                ? .destructive(Text(confirmTitle)) { performConfirm(kind) }
-                : .default(Text(confirmTitle)) { performConfirm(kind) }
+        case .openPort(let device):
             return Alert(
-                title: Text(title),
-                message: Text(message),
-                primaryButton: primary,
+                title: Text("开启无线调试？"),
+                message: Text("这会重启手机的调试服务，可能中断性能狗等工具。请先结束其他采集，或改用手动连接。"),
+                primaryButton: .default(Text("开启并连接")) { prepare(device, confirmed: true) },
                 secondaryButton: .cancel(Text("取消"))
             )
         case .draft(let session):
@@ -178,51 +193,31 @@ struct ContentView: View {
                     .lineLimit(1).minimumScaleFactor(0.86)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 15).padding(.top, 28).padding(.bottom, 19)
-            HStack(spacing: 8) {
-                FindDevicesButton(scanning: links.scanning, action: scanDevices)
-                    .keyboardShortcut("r", modifiers: .command)
-                Button { showWireless = true } label: {
-                    Label("手动连接", systemImage: "wifi").frame(maxWidth: .infinity)
-                }.keyboardShortcut("u", modifiers: .command)
-                .popover(isPresented: $showWireless, arrowEdge: .trailing) {
-                    WirelessPanel(links: links) { device in
-                        showWireless = false
-                        prepare(device)
-                    }
-                }
-            }
-            .disabled(links.scanning || links.busy)
-            .buttonStyle(XPinButton()).padding(.horizontal, 12)
-            ConnectionDiagnosticsButton(empty: links.searched && !links.scanning && links.active.isEmpty &&
-                                            !links.available.contains { $0.state == "device" }, snapshot: links.diagnostics)
+            .padding(.horizontal, 15).padding(.top, 28).padding(.bottom, 14)
             deviceSections
-            Rectangle().fill(XPin.line).frame(height: 1)
             footer
         }
-        .frame(width: 256).background(XPin.rail)
+        .xpinSidebar()
     }
 
     private var deviceSections: some View {
-        let devices = ChargeSidebarDevices(available: links.available, active: Array(links.active.values))
-        let online = devices.rows.filter { $0.state == "device" }
-        let checking = devices.rows.filter { $0.state != "device" }
+        let devices = ChargeSidebarDevices(available: links.available, active: Array(links.active.values), history: links.history)
         let joined = monitoredDevices
+        let pending = devices.rows.filter { $0.state != "device" }.count + joined.filter { isOffline($0) }.count
         let live = engine.state == .running ? joined : []
-        let peers = links.offlinePeers
-        return DeviceSections(connected: joined.map { "active:" + $0.id } + online.map(\.rowID),
-                              checking: checking.map(\.rowID), peers: peers, live: live.map(\.id),
-                              saved: sessions.map(\.id.uuidString), message: links.status,
-                              showHistory: $showHistory) {
+        let peers = ConnectionHistory.sidebarPeers(links.history, displayed: Array(links.active.values) + devices.rows)
+        let saved = sessions.map { entry in
+            SidebarRecord(entry, id: entry.id, date: entry.startedAt,
+                          devices: entry.filterNames, status: exportStatus(entry))
+        }
+        return DeviceSections(connected: joined.count + devices.rows.count - pending, checking: pending,
+                              peers: peers, live: live.count, saved: saved, selection: selectedHistory,
+                              message: links.status,
+                              showHistory: $showHistory, onShowDevices: returnToTest) {
             ForEach(joined) { device in
                 deviceRow(device).sidebarTransition()
             }
-            discoveryRows(online, wired: devices.wired)
-            if !checking.isEmpty {
-                Text("待授权或离线 · \(checking.count)").font(.caption)
-                    .foregroundStyle(XPin.warning).padding(.horizontal, 9).frame(height: 21)
-                discoveryRows(checking, wired: devices.wired)
-            }
+            discoveryRows(devices.rows, wired: devices.wired)
         } peer: { peer in
             historyCard(peer)
         } browser: {
@@ -238,16 +233,36 @@ struct ContentView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Image(systemName: "waveform")
-                            Text(isOffline(device) ? "离线" : device.levelText)
+                            if isOffline(device) && links.recoveringKey == device.id {
+                                DeviceCheckIndicator()
+                            } else {
+                                Text(isOffline(device) ? "离线" : device.levelText)
+                            }
                             Spacer()
                             Text(formatDuration(engine.elapsedSeconds)).monospacedDigit()
                         }.font(.caption).foregroundStyle(isOffline(device) ? XPin.warning : XPin.brand)
                     }.padding(.horizontal, 11).frame(minHeight: 58).contentShape(Rectangle())
                 }.buttonStyle(.plain).sidebarHighlight(selected: focusedDevice == device.id).sidebarTransition()
             }
-        } records: {
-            ForEach(sessions) { entry in historyRow(entry).sidebarHighlight().sidebarTransition() }
-        } tools: { EmptyView() }
+        } records: { entry in
+            historyRow(entry)
+        } tools: {
+            HStack(spacing: 8) {
+                FindDevicesButton(scanning: links.scanning, action: scanDevices)
+                    .keyboardShortcut("r", modifiers: .command)
+                Button { showWireless = true } label: {
+                    Label("手动连接", systemImage: "wifi").frame(maxWidth: .infinity)
+                }.keyboardShortcut("u", modifiers: .command)
+                .popover(isPresented: $showWireless, arrowEdge: .trailing) {
+                    WirelessPanel(links: links) { device in
+                        showWireless = false
+                        prepare(device)
+                    }
+                }
+            }
+            .disabled(links.scanning || links.busy)
+            .buttonStyle(XPinButton()).padding(.horizontal, 2)
+        }
     }
 
     private func discoveryRows(_ devices: [TestDevice], wired: Set<String>) -> some View {
@@ -261,9 +276,17 @@ struct ContentView: View {
 
     private func historyCard(_ peer: WirelessPeer) -> some View {
         HistoryCard(peer, status: links.availabilityFor(peer), blocked: links.scanning || links.busy,
-            reconnect: {
+            perform: { action in
                 showHistory = false
                 Task {
+                    if !action.requestsConnection {
+                        await links.recheck(peer, engine: engine)
+                        if links.offlinePeers.contains(peer), links.availabilityFor(peer) != .reachable {
+                            notify(peer.connectionGuide)
+                        }
+                        return
+                    }
+                    guard links.offlinePeers.contains(peer), links.availabilityFor(peer).action == action else { return }
                     do { prepare(try await links.reconnect(peer)) }
                     catch { notify(error.localizedDescription) }
                 }
@@ -271,36 +294,107 @@ struct ContentView: View {
     }
 
     private var footer: some View {
-        UpdateControls(engine: engine, handlingFiles: handlingFiles, appearance: $appearance)
-            .padding(.horizontal, 14).frame(height: 50)
+        let empty = links.searched && !links.scanning && links.active.isEmpty &&
+            !links.available.contains { $0.state == "device" }
+        return UpdateControls(engine: engine, handlingFiles: handlingFiles, noDevices: empty, diagnostics: links.diagnostics)
+            .xpinSidebarTools()
+    }
+
+    private func exportStatus(_ entry: HistoryEntry) -> SidebarExport {
+        guard let progress = csvProgress[entry.id.uuidString] else { return .unknown }
+        if progress.isEmpty { return .pending }
+        return progress == [-1] ? .exported : .partial
+    }
+
+    private func saveProgress(_ id: UUID, _ value: [Int]?) {
+        csvProgress[id.uuidString] = value
+        UserDefaults.standard.set(csvProgress, forKey: "sidebar.csvProgress")
+    }
+
+    private func returnToTest() {
+        previewID = nil
+        viewedSession = nil
+        pendingHeaderDeletion = nil
+    }
+
+    private func exportRecord(_ entry: HistoryEntry) {
+        guard !recordBusy else { return }
+        if let session = viewedSession, session.id == entry.id {
+            export(session)
+            return
+        }
+        loadingRecord = entry.id
+        Task { @MainActor in
+            defer { loadingRecord = nil }
+            do {
+                let session = try await SessionStore.shared.load(entry.id)
+                export(session)
+            } catch {
+                notify("无法读取这份测试记录。\n\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func historyPane(_ session: TestSession, entry: HistoryEntry) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text("充电测试").font(.system(size: 23, weight: .semibold))
+                        Text("历史记录").font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(XPin.muted).padding(.horizontal, 9).frame(height: 22)
+                            .background(XPin.muted.opacity(0.10), in: Capsule())
+                    }
+                    Label(session.startedAt.formatted(date: .numeric, time: .standard), systemImage: "clock")
+                        .font(.system(size: 12)).foregroundStyle(XPin.muted).monospacedDigit()
+                }
+                Spacer()
+                Button(action: returnToTest) {
+                    Label(engine.state == .running || engine.state == .paused ? "返回监控" : "返回测试",
+                          systemImage: "arrow.left")
+                }
+                Button { pendingHeaderDeletion = entry.id } label: {
+                    Label("删除记录", systemImage: "trash")
+                }
+                .disabled(recordBusy)
+                .recordDeletionPopover(
+                    pending: $pendingHeaderDeletion, id: entry.id, edge: .bottom,
+                    title: entry.deviceNames, detail: "\(entry.sampleCount) 条采样 · \(formatDuration(entry.durationSeconds))",
+                    date: entry.startedAt, status: exportStatus(entry),
+                    consequence: "将永久删除这份记录的全部采样。", enabled: !recordBusy, delete: deleteSession
+                )
+                Button { export(session) } label: {
+                    Label("导出 CSV", systemImage: "square.and.arrow.up")
+                }
+                .keyboardShortcut("e", modifiers: .command)
+                .buttonStyle(XPinButton(fill: XPin.brand))
+                .disabled(recordBusy || session.samples.isEmpty)
+            }.buttonStyle(XPinButton())
+            BatteryCurveView(session: session)
+        }
+        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func historyRow(_ entry: HistoryEntry) -> some View {
-        let session = entry.session
-        return HStack {
-            Button { viewedSession = session } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(entry.deviceNames).fontWeight(.semibold)
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                        .help(entry.deviceNames)
-                    Text(session.startedAt.formatted(date: .numeric, time: .shortened))
-                        .foregroundStyle(XPin.muted)
-                    Text("\(formatDuration(session.durationSeconds)) · \(session.samples.count) 条")
-                        .font(.caption.monospacedDigit()).foregroundStyle(XPin.muted)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+        return SidebarRecordRow(title: entry.deviceNames, subtitle: "\(entry.sampleCount) 条采样",
+                                duration: formatDuration(entry.durationSeconds), date: entry.startedAt,
+                                status: exportStatus(entry), selected: selectedHistory == entry.id,
+                                loading: previewID == entry.id || loadingRecord == entry.id, select: {
+            previewID = viewedSession?.id == entry.id ? nil : entry.id
+        }) {
+            RecordActions(format: "CSV", context: entry.deviceNames + " · " + entry.startedAt.formatted(),
+                          canExport: entry.sampleCount > 0, export: { exportRecord(entry) }) {
+                pendingDeletion = entry.id
             }
-            .help("查看电量曲线")
-            .accessibilityHint("查看电量曲线")
-            RecordActions(format: "CSV", context: entry.deviceNames + " · " + session.startedAt.formatted(),
-                          canExport: !session.samples.isEmpty, export: { export(session) }) {
-                alertRoute = .confirm(title: "删除这份测试记录？",
-                    message: "\(entry.deviceNames) · \(session.startedAt.formatted())\n将永久删除这份记录的 \(session.samples.count) 条样本。已导出的文件不受影响。",
-                    confirmTitle: "删除", destructive: true, kind: .deleteSession(session))
-            }
-            .disabled(handlingFiles)
-        }.buttonStyle(.plain).font(.system(size: 12)).padding(.horizontal, 9).padding(.vertical, 6)
+            .disabled(recordBusy)
+        }
+        .recordDeletionPopover(
+            pending: $pendingDeletion, id: entry.id,
+            title: entry.deviceNames, detail: "\(entry.sampleCount) 条采样 · \(formatDuration(entry.durationSeconds))",
+            date: entry.startedAt, status: exportStatus(entry),
+            consequence: "将永久删除这份记录的全部采样。", enabled: !recordBusy,
+            delete: deleteSession
+        )
     }
 
     private func focus(_ id: String) {
@@ -310,6 +404,7 @@ struct ContentView: View {
 
     private func deviceRow(_ device: BatteryDevice) -> some View {
         let offline = isOffline(device)
+        let checking = offline && links.recoveringKey == device.id
 
         return HStack(spacing: 7) {
             Button { focus(device.id) } label: {
@@ -321,11 +416,15 @@ struct ContentView: View {
                         if engine.state == .running { Image(systemName: "waveform").foregroundStyle(XPin.brand) }
                         Text(sourceName(for: device.sourceID))
                         Image(systemName: "wifi")
-                        Text(offline ? "离线" : "Wi-Fi · " + device.levelText)
-                    }.font(.caption).foregroundStyle(offline ? XPin.warning : XPin.muted)
+                        if checking {
+                            DeviceCheckIndicator()
+                        } else {
+                            Text(offline ? "离线" : "Wi-Fi · " + device.levelText)
+                        }
+                    }.font(.caption).foregroundStyle(offline && !checking ? XPin.warning : XPin.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
-            if offline {
+            if offline && !checking {
                 Button("重连") {
                     Task {
                         do { try await links.reconnect(device.id, engine: engine) }
@@ -361,9 +460,7 @@ struct ContentView: View {
                 } else { attach(target) }
             } catch is WirelessPortClosed {
                 finishToast()
-                alertRoute = .confirm(title: "开启无线调试？",
-                    message: "这会重启手机的调试服务，可能中断性能狗等工具。请先结束其他采集，或改用手动连接。",
-                    confirmTitle: "开启并连接", destructive: false, kind: .openPort(device))
+                alertRoute = .openPort(device)
             } catch { finishToast(); notify(error.localizedDescription) }
         }
     }
@@ -385,22 +482,19 @@ struct ContentView: View {
         }
     }
 
-    private func performConfirm(_ kind: ConfirmKind) {
-        switch kind {
-        case .openPort(let device):
-            prepare(device, confirmed: true)
-        case .deleteSession(let session):
-            guard !handlingFiles, sessions.contains(where: { $0.id == session.id }) else { return }
-            do { try SessionStore.shared.delete(session) }
-            catch {
-                notify("删除失败，记录已保留。\n\(error.localizedDescription)")
-                return
-            }
-            engine.forgetFinishedSession(session.id)
-            if completedSession?.id == session.id { completedSession = nil }
-            sessions.removeAll { $0.id == session.id }
-            showToast("已删除该次测试记录", icon: "trash", duration: 2)
+    private func deleteSession(_ id: UUID) {
+        guard !recordBusy, sessions.contains(where: { $0.id == id }) else { return }
+        do { try SessionStore.shared.delete(id) }
+        catch {
+            notify("删除失败，记录已保留。\n\(error.localizedDescription)")
+            return
         }
+        engine.forgetFinishedSession(id)
+        if completedSession?.id == id { completedSession = nil }
+        sessions.removeAll { $0.id == id }
+        saveProgress(id, nil)
+        if viewedSession?.id == id { returnToTest() }
+        showToast("已删除该次测试记录", icon: "trash", duration: 2)
     }
 
 #if DEBUG
@@ -425,6 +519,7 @@ struct ContentView: View {
             defer { isSaving = false }
             switch await SessionStore.shared.saveAsync(session) {
             case .success:
+                saveProgress(session.id, [])
                 SessionStore.shared.clearDraft()
             case .failure(let error):
                 notify("草稿保存失败，请先导出 CSV。\n\(error.localizedDescription)")
@@ -507,6 +602,7 @@ struct ContentView: View {
                     }
                 }
                 .keyboardShortcut("e", modifiers: .command)
+                .buttonStyle(XPinButton(fill: XPin.brand))
                 .disabled(handlingFiles || engine.state != .finished || completedSession?.samples.isEmpty != false)
             }.buttonStyle(XPinButton())
             HStack(spacing: 14) {
@@ -660,6 +756,7 @@ struct ContentView: View {
             defer { isSaving = false }
             switch await SessionStore.shared.saveAsync(session) {
             case .success:
+                saveProgress(session.id, [])
                 SessionStore.shared.clearDraft()
                 sessions = await SessionStore.shared.loadHistory()
                 showToast("测试已结束，已保存到测试记录", icon: "checkmark.circle.fill")
@@ -720,6 +817,12 @@ struct ContentView: View {
 #if DEBUG
                 AutoTest.log("exported \(deviceName) -> \(url.path)")
 #endif
+                // A later cancelled save must not clear an earlier successful export.
+                if csvProgress[session.id.uuidString] != [-1] {
+                    var progress = Set(csvProgress[session.id.uuidString] ?? [])
+                    progress.insert(index)
+                    saveProgress(session.id, progress.count == orderedIDs.count ? [-1] : progress.sorted())
+                }
                 exported.append("\(deviceName) → \(url.lastPathComponent)")
             case .failure(let error):
                 if let e = error as? CSVExportError, e == .cancelled {
@@ -784,23 +887,17 @@ struct ContentView: View {
 
 // MARK: - 弹窗路由
 
-/// 需要二次确认的操作
-private enum ConfirmKind {
-    case openPort(TestDevice)
-    case deleteSession(TestSession)
-}
-
 private enum AlertRoute: Identifiable {
     case message(String)
-    case confirm(title: String, message: String, confirmTitle: String, destructive: Bool, kind: ConfirmKind)
+    case openPort(TestDevice)
     case draft(TestSession)
 
     var id: String {
         switch self {
         case .message(let text):
             return "message-\(text)"
-        case .confirm(let title, _, _, _, _):
-            return "confirm-\(title)"
+        case .openPort(let device):
+            return "openPort-\(device.rowID)"
         case .draft(let session):
             return "draft-\(session.id.uuidString)"
         }

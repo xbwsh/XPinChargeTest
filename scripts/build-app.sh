@@ -37,4 +37,7 @@ if [[ -d "$dest" ]]; then mv "$dest" "$work/previous.app"; fi
 mv "$app" "$dest"
 if [[ -d "$dest.dSYM" ]]; then mv "$dest.dSYM" "$work/previous.dSYM"; fi
 mv "$work/XPinChargeTest.app.dSYM" "$dest.dSYM"
+if [[ "$channel" == development ]]; then
+    xcrun swift "$core_dir/install-dev.swift" "$dest"
+fi
 echo "$dest"

@@ -5,12 +5,12 @@ struct WirelessPanel: View {
     @ObservedObject var links: PairingSession
     let connected: (TestDevice) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var platform = DevicePlatform.android
-    @State private var method = LinkMethod.pair
+    @ChargeState private var platform = DevicePlatform.android
+    @ChargeState private var method = LinkMethod.pair
     private var pairing: Bool { platform == .android && method == .pair }
-    @State private var address = ""
-    @State private var code = ""
-    @State private var message = ""
+    @ChargeState private var address = ""
+    @ChargeState private var code = ""
+    @ChargeState private var message = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -41,7 +41,7 @@ struct WirelessPanel: View {
                             connected(target)
                         } catch { message = error.localizedDescription }
                     }
-                }.keyboardShortcut(.defaultAction).disabled(address.isEmpty || links.scanning)
+                }.xpinPrimaryAction().keyboardShortcut(.defaultAction).disabled(address.isEmpty || links.scanning)
             }
         }
         .padding(20).frame(width: 412, height: 296, alignment: .topLeading)
@@ -90,7 +90,7 @@ struct DiscoveryRow: View {
 struct ChargeDisconnect: View {
     let device: TestDevice
     let action: () -> Void
-    @State private var presented = false
+    @ChargeState private var presented = false
 
     var body: some View {
         Button { presented = true } label: { LinkMenuIcon(presented: presented) }
@@ -104,6 +104,7 @@ struct ChargeDisconnect: View {
                         Spacer()
                         Button("取消") { presented = false }
                         Button("断开连接", role: .destructive) { presented = false; action() }
+                            .xpinPrimaryAction(tint: XPin.danger)
                     }
                 }.padding(16).frame(width: 280)
             }

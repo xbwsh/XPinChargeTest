@@ -1,3 +1,4 @@
+import XPinCore
 import SwiftUI
 import Charts
 
@@ -49,27 +50,21 @@ private func elapsed(_ seconds: Double) -> String {
 
 struct BatteryCurveView: View {
     let session: TestSession
-    @Environment(\.dismiss) private var dismiss
-    @State private var data: CurveData?
-    @State private var mode = CurveMode.together
-    @State private var selected = 0
-    @State private var cursor: Double?
+    @ChargeState private var data: CurveData?
+    @ChargeState private var mode = CurveMode.together
+    @ChargeState private var selected = 0
+    @ChargeState private var cursor: Double?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 18) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Label("电量曲线", systemImage: "chart.xyaxis.line").font(.title2.bold())
-                    Text(session.startedAt.formatted(date: .numeric, time: .standard))
-                        .foregroundStyle(XPin.muted).monospacedDigit()
-                }
+                Label("电量曲线", systemImage: "chart.xyaxis.line").font(.headline)
                 Spacer()
                 if let data, data.lines.count > 1 {
-                    Picker("显示方式", selection: $mode) {
-                        ForEach(CurveMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden().pickerStyle(.segmented).frame(width: 284)
+                    XPinSegments("显示方式", selection: $mode, options: CurveMode.allCases) {
+                        $0.rawValue
+                    }.frame(width: 284)
                 }
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(XPinButton())
             }
             if let data {
                 if data.lines.isEmpty {
@@ -83,8 +78,7 @@ struct BatteryCurveView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(24).frame(width: 780, height: (data?.lines.count ?? 0) > 1 ? 600 : 490)
-        .background(XPin.background)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: mode) { _ in cursor = nil }
         .onChange(of: selected) { _ in cursor = nil }
         .task {
@@ -98,7 +92,7 @@ struct BatteryCurveView: View {
         if lines.count > 1 {
             Picker("设备", selection: $selected) {
                 ForEach(lines.indices, id: \.self) { i in Text(lines[i].title).tag(i) }
-            }.frame(maxWidth: 400)
+            }.xpinFilterMenu(line.title).frame(maxWidth: 400)
         } else {
             Text(line.title).font(.headline).lineLimit(1).help(line.title)
         }

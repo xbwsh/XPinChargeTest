@@ -1,13 +1,19 @@
 import Foundation
 
 /// 加载历史时汇总一次，避免每秒刷新界面时反复遍历长测样本。
-struct HistoryEntry: Identifiable {
-    let session: TestSession
+struct HistoryEntry: Identifiable, Codable, Sendable {
+    let id: UUID
+    let startedAt: Date
+    let durationSeconds: Double
+    let sampleCount: Int
     let deviceNames: String
-    var id: UUID { session.id }
+    let filterNames: [String]
 
     init(_ session: TestSession) {
-        self.session = session
+        id = session.id
+        startedAt = session.startedAt
+        durationSeconds = session.durationSeconds
+        sampleCount = session.samples.count
         var names: [String: String] = [:]
         // 结束前已断开的设备也应显示，因此从样本读取名称。
         for sample in session.samples where names[sample.deviceID] == nil {
@@ -15,7 +21,8 @@ struct HistoryEntry: Identifiable {
             if !name.isEmpty && name != sample.deviceID { names[sample.deviceID] = name }
         }
         let sorted = names.values.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        deviceNames = sorted.isEmpty ? "未知设备" : sorted.joined(separator: "、")
+        filterNames = sorted.isEmpty ? ["未知设备"] : sorted
+        deviceNames = filterNames.joined(separator: "、")
     }
 }
 
@@ -67,8 +74,10 @@ final class SessionStore {
         let url = directory.appendingPathComponent("\(session.id.uuidString).json")
         do {
             let data = try JSONEncoder().encode(session)
+            let entry = HistoryEntry(session)
             lock.lock(); defer { lock.unlock() }
             try data.write(to: url, options: .atomic)
+            cache(entry, for: url)
             return .success(url)
         } catch {
             return .failure(error)
@@ -82,43 +91,71 @@ final class SessionStore {
         }.value
     }
 
-    /// 加载历史会话。先按创建时间倒序取最新的若干个文件再解码，
-    /// 避免长时间使用后会话数量/体积增长导致启动卡顿。
-    func loadAll(limit: Int = 12) -> [TestSession] {
-        lock.lock(); defer { lock.unlock() }
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-
-        let candidates = files
-            .filter { $0.pathExtension == "json" && $0.lastPathComponent != draftURL.lastPathComponent }
-            .compactMap { url -> (URL, Date)? in
-                let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
-                let date = values?.creationDate ?? values?.contentModificationDate ?? .distantPast
-                return (url, date)
-            }
-            .sorted { $0.1 > $1.1 }
-            .prefix(max(1, limit))
-
-        let decoder = JSONDecoder()
-        return candidates
-            .compactMap { try? decoder.decode(TestSession.self, from: Data(contentsOf: $0.0)) }
-            .sorted { $0.startedAt > $1.startedAt }
+    // 原始 JSON 是唯一数据源。摘要可随时丢弃，无需改写旧记录。
+    private struct Summary: Codable {
+        let entry: HistoryEntry
+        let modified: Date
+        let size: Int
     }
 
-    /// 后台线程加载历史会话，避免启动时解码大会话文件阻塞主线程
-    func loadHistory(limit: Int = 12) async -> [HistoryEntry] {
-        await Task.detached(priority: .utility) { [self] in
-            loadAll(limit: limit).map(HistoryEntry.init)
+    private func summaryURL(_ file: URL) -> URL {
+        directory.appendingPathComponent("." + file.lastPathComponent + ".summary-v1")
+    }
+
+    private func cache(_ entry: HistoryEntry, for file: URL) {
+        guard let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let modified = values.contentModificationDate, let size = values.fileSize else { return }
+        let summary = Summary(entry: entry, modified: modified, size: size)
+        try? JSONEncoder().encode(summary).write(to: summaryURL(file), options: .atomic)
+    }
+
+    private func read(_ file: URL, id: UUID) throws -> TestSession {
+        let session = try JSONDecoder().decode(TestSession.self, from: Data(contentsOf: file))
+        guard session.id == id else { throw CocoaError(.fileReadCorruptFile) }
+        return session
+    }
+
+    private func header(_ file: URL) -> HistoryEntry? {
+        guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { return nil }
+        if let data = try? Data(contentsOf: summaryURL(file)),
+           let summary = try? JSONDecoder().decode(Summary.self, from: data),
+           summary.entry.id == id,
+           let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+           summary.modified == values.contentModificationDate, summary.size == values.fileSize {
+            return summary.entry
+        }
+        guard let session = try? read(file, id: id) else { return nil }
+        let entry = HistoryEntry(session)
+        cache(entry, for: file)
+        return entry
+    }
+
+    private func headers() -> [HistoryEntry] {
+        lock.lock(); defer { lock.unlock() }
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]) else { return [] }
+        return files.compactMap { file in
+            guard file.pathExtension == "json", file != draftURL else { return nil }
+            return autoreleasepool { header(file) }
+        }.sorted { $0.startedAt > $1.startedAt }
+    }
+
+    func loadHistory() async -> [HistoryEntry] {
+        await Task.detached(priority: .utility) { [self] in headers() }.value
+    }
+
+    func load(_ id: UUID) async throws -> TestSession {
+        try await Task.detached(priority: .userInitiated) { [self] in
+            try read(directory.appendingPathComponent("\(id.uuidString).json"), id: id)
         }.value
     }
 
-    func delete(_ session: TestSession) throws {
+    func delete(_ id: UUID) throws {
         lock.lock(); defer { lock.unlock() }
-        let url = directory.appendingPathComponent("\(session.id.uuidString).json")
-        try FileManager.default.removeItem(at: url)
+        let file = directory.appendingPathComponent("\(id.uuidString).json")
+        try FileManager.default.removeItem(at: file)
+        try? FileManager.default.removeItem(at: summaryURL(file))
     }
 
     // MARK: - 运行中草稿

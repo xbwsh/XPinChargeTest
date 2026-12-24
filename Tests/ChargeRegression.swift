@@ -107,22 +107,24 @@ struct ChargeRegression {
         try file.seekToEnd()
         try file.write(contentsOf: Data("{".utf8))
         try file.close()
-        precondition(store.loadDraft()?.samples == session.samples && store.loadAll().isEmpty)
+        let draftHistory = await store.loadHistory()
+        precondition(store.loadDraft()?.samples == session.samples && draftHistory.isEmpty)
         store.clearDraft()
         try JSONEncoder().encode(session).write(to: folder.appendingPathComponent("draft.json"))
         precondition(store.loadDraft()?.samples == session.samples)
         store.clearDraft()
         precondition(store.loadDraft() == nil)
         _ = try store.save(session).get()
-        try store.delete(session)
+        try store.delete(session.id)
         engine.forgetFinishedSession(UUID())
         precondition(engine.state == .finished && engine.sampleCount > 0)
         engine.forgetFinishedSession(session.id)
         precondition(engine.state == .idle && engine.sampleCount == 0 && engine.elapsedSeconds == 0)
         precondition(engine.recentSamples(for: sources[0].id).isEmpty)
-        precondition(store.loadAll().isEmpty)
+        let afterDelete = await store.loadHistory()
+        precondition(afterDelete.isEmpty)
         do {
-            try store.delete(session)
+            try store.delete(session.id)
             preconditionFailure("missing record reported as deleted")
         } catch CocoaError.fileNoSuchFile {}
         print("PASS cached readings suppressed, same levels retained, mixed connectivity, recovery and CSV")
@@ -173,6 +175,45 @@ struct ChargeRegression {
         print("PASS USB attach, start, replug pause, blocked resume and wireless recovery")
     }
 
+    static func fullHistory(_ sample: TestSession) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = SessionStore(directory: folder)
+        var ids = [UUID]()
+        for i in 0..<24 {
+            let date = sample.startedAt.addingTimeInterval(Double(i))
+            let row = TestSession(id: UUID(), startedAt: date, endedAt: date, durationSeconds: 1,
+                                  sourceID: sample.sourceID, deviceIDs: sample.deviceIDs, samples: sample.samples)
+            ids.append(row.id)
+            if i.isMultiple(of: 2) {
+                try JSONEncoder().encode(row).write(to: folder.appendingPathComponent("\(row.id).json"))
+            } else {
+                _ = try store.save(row).get()
+            }
+        }
+        let first = await store.loadHistory()
+        precondition(first.map(\.id) == Array(ids.reversed()))
+        let oldest = try await store.load(ids[0])
+        precondition(oldest.samples == sample.samples && first.last?.filterNames == ["设备 a", "设备 b"])
+        _ = try CSVExporter.shared.devicePayload(oldest, deviceID: "a").get()
+        let cache = folder.appendingPathComponent(".\(oldest.id).json.summary-v1")
+        let original = folder.appendingPathComponent("\(oldest.id).json")
+        precondition(FileManager.default.fileExists(atPath: cache.path))
+        try Data("broken".utf8).write(to: cache)
+        let rebuilt = await store.loadHistory()
+        precondition(rebuilt.count == 24)
+        let updated = TestSession(id: oldest.id, startedAt: oldest.startedAt, endedAt: oldest.endedAt,
+                                  durationSeconds: 1, sourceID: oldest.sourceID, deviceIDs: ["a"],
+                                  samples: Array(oldest.samples.prefix(1)))
+        try JSONEncoder().encode(updated).write(to: original, options: .atomic)
+        let changed = await store.loadHistory()
+        precondition(changed.last?.sampleCount == 1)
+        try store.delete(oldest.id)
+        let remaining = await store.loadHistory()
+        precondition(remaining.count == 23 && !FileManager.default.fileExists(atPath: cache.path))
+        print("PASS 24 records, legacy index, lazy open, export, cache rebuild and deletion")
+    }
+
     static func main() async throws {
         try await usbLifecycle()
         for platform in DevicePlatform.allCases {
@@ -181,6 +222,9 @@ struct ChargeRegression {
                                    transport: "Wi-Fi", platform: platform, hardwareSerial: apple ? nil : "demo")
             var usb = TestDevice(id: apple ? "demo" : "USB-1", state: "device", transport: "USB",
                                  platform: platform, hardwareSerial: apple ? nil : "demo")
+            var history = ConnectionHistory()
+            precondition(history.arrivals([usb, phone]).map(\.address) == [phone.id])
+            precondition(WirelessPeer.verified(usb)?.id == WirelessPeer(phone)?.id)
             try PairingSession.requireUnplugged([phone], usb: [])
             do {
                 try PairingSession.requireUnplugged([phone], usb: [usb])
@@ -214,6 +258,9 @@ struct ChargeRegression {
         precondition(hs.devices.first?.batteryLevel == 42 && hs.devices.first?.chargingState == .charging)
         let wireless = TestDevice(id: "192.168.1.3:5555", state: "device", transport: "Wi-Fi", hardwareSerial: "demo")
         let paired = ChargeSidebarDevices(available: [usb, wireless], active: [])
+        let lost = TestDevice(id: wireless.id, state: "offline", transport: "Wi-Fi", hardwareSerial: "demo")
+        precondition(ChargeSidebarDevices(available: [lost, usb], active: []).rows == [usb])
+        precondition(ChargeSidebarDevices(available: [lost], active: [], history: [WirelessPeer(wireless)!]).rows.isEmpty)
         precondition(paired.rows == [wireless] && paired.wired.contains(wireless.physicalID))
         precondition(ChargeSidebarDevices(available: [usb], active: [wireless]).rows.isEmpty)
         precondition(ChargeSidebarDevices(available: [usb], active: []).rows == [usb])
@@ -223,7 +270,16 @@ struct ChargeRegression {
         try await adb.attach(wireless) { "level: 73\nstatus: 2\nAC powered: true" }
         let reading = await adb.refresh()
         precondition(reading.devices.first?.batteryLevel == 73 && reading.devices.first?.chargingState == .charging)
+        var rebound = wireless
+        rebound.transportID = 42
+        try await adb.attach(rebound, replacing: wireless) { "level: 74" }
+        let resumed = await adb.refresh()
+        precondition(resumed.devices.first?.batteryLevel == 74)
         adb.deactivate(wireless.id)
+        do {
+            try await adb.attach(rebound, replacing: rebound) { "level: 75" }
+            fatalError("recovery revived a detached device")
+        } catch is CancellationError { }
         let after = await adb.refresh()
         precondition(after.devices.isEmpty)
         let found = ADB.mdnsWirelessAddresses("a _adb-tls-connect._tcp 192.168.1.3:4000\nb _adb-tls-pairing._tcp 192.168.1.3:4001")
@@ -251,6 +307,7 @@ struct ChargeRegression {
         precondition(BatteryCurveScale([charts[1]]).ticks != comparison.ticks)
         precondition(charts[0].readings.map(\.sample.batteryLevel) == [23, 24])
         precondition(charts[1].plotted.count == 1 && charts[1].nearest(to: 1)?.batteryLevel == 90)
+        try await fullHistory(session)
         precondition(HistoryEntry(session).deviceNames == "设备 a、设备 b")
         let file = try CSVExporter.shared.devicePayload(session, deviceID: "a").get()
         precondition(HistoryEntry(file.session).deviceNames == "设备 a")
