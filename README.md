@@ -70,7 +70,7 @@ XPinChargeTest 记录的是**设备系统上报的电量百分比**。它适合�
 
 ## 运行环境与设备接入
 
-当前版本为 **v0.0.3（Build 9）**，随项目提供的应用适用于 Apple Silicon Mac，最低系统版本为 macOS 13。
+当前版本为 **v0.0.4（Build 10）**，随项目提供的应用适用于 Apple Silicon Mac，最低系统版本为 macOS 13。
 
 | 设备 | 配对准备 | 内置工具 |
 | --- | --- | --- |
@@ -84,11 +84,13 @@ XPinChargeTest 记录的是**设备系统上报的电量百分比**。它适合�
 
 ## 安装与升级
 
-打开 [DMG 安装包](https://github.com/xbwsh/XPinChargeTest/releases/download/v0.0.3/XPinChargeTest-0.0.3-arm64.dmg)，将应用拖到「应用程序」，从那里打开并允许本地网络访问。当前为本地签名版本，未做 Apple 公证。从 1.0.x 切换到本版需手动安装，原有测试记录路径保持不变。
+如果旧版点击「安装」没有反应，请先结束测试并退出应用，再用 v0.0.4 的 DMG 覆盖安装一次。无需删除历史记录。
+
+打开 [DMG 安装包](https://github.com/xbwsh/XPinChargeTest/releases/download/v0.0.4/XPinChargeTest-0.0.4-arm64.dmg)，将应用拖到「应用程序」，从那里打开并允许本地网络访问。当前为本地签名版本，未做 Apple 公证。从 1.0.x 切换到本版需手动安装，原有测试记录路径保持不变。
 
 侧栏支持检查更新，也可点击文件夹按钮选择带同名 .zip.sig 的更新包。测试中、暂停时或导出未完成时无法安装更新。更新后需重新选择设备。
 
-[Gitee 下载](https://gitee.com/xbwsh/XPinChargeTest/releases/tag/v0.0.3) · [工程结构](docs/ARCHITECTURE.md) · [构建与发布](docs/BUILD_AND_RELEASE.md) · [测试流程](docs/PRODUCT_SPEC.md)
+[Gitee 下载](https://gitee.com/xbwsh/XPinChargeTest/releases/tag/v0.0.4) · [工程结构](docs/ARCHITECTURE.md) · [构建与发布](docs/BUILD_AND_RELEASE.md) · [测试流程](docs/PRODUCT_SPEC.md)
 
 ## 构建时依赖 XPinCore
 

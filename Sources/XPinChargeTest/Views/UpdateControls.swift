@@ -98,42 +98,27 @@ struct UpdateControls: View {
             }
             await checkForUpdates(manual: false)
         }
-        .alert(item: $updateNotice) { notice in
+        // ContentView owns the legacy item-based alert for sessions and devices.
+        // Use a separate presentation binding so it cannot mask update prompts.
+        .alert(updateNotice?.title ?? "", isPresented: Binding(
+            get: { updateNotice != nil },
+            set: { if !$0 { updateNotice = nil } }
+        ), presenting: updateNotice) { notice in
             switch notice.action {
             case .install(let prepared):
-                return Alert(
-                    title: Text(notice.title),
-                    message: Text(notice.message),
-                    primaryButton: .default(Text("立即重启安装")) {
-                        installPrepared(prepared)
-                    },
-                    secondaryButton: .cancel(Text("稍后"))
-                )
+                Button("立即重启安装") { installPrepared(prepared) }
+                Button("稍后", role: .cancel) {}
             case .download(let release):
-                return Alert(
-                    title: Text(notice.title),
-                    message: Text(notice.message),
-                    primaryButton: .default(Text("下载并更新")) {
-                        Task { await startUpdate(release) }
-                    },
-                    secondaryButton: .cancel(Text("稍后"))
-                )
+                Button("下载并更新") { Task { await startUpdate(release) } }
+                Button("稍后", role: .cancel) {}
             case .open(let url):
-                return Alert(
-                    title: Text(notice.title),
-                    message: Text(notice.message),
-                    primaryButton: .default(Text("前往下载")) {
-                        NSWorkspace.shared.open(url)
-                    },
-                    secondaryButton: .cancel(Text("稍后"))
-                )
+                Button("前往下载") { NSWorkspace.shared.open(url) }
+                Button("稍后", role: .cancel) {}
             case .none:
-                return Alert(
-                    title: Text(notice.title),
-                    message: Text(notice.message),
-                    dismissButton: .default(Text("好"))
-                )
+                Button("好", role: .cancel) {}
             }
+        } message: { notice in
+            Text(notice.message)
         }
     }
 
