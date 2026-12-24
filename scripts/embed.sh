@@ -9,6 +9,7 @@ cp Resources/{XPinChargeTest.icns,adb,adb-NOTICE.txt} "$res/"
 cp LICENSE-XPinPerfTest.txt "$res/LICENSE.txt"
 ./scripts/build-hdc.sh "$res"
 ./scripts/build-ios.sh "$app"
+bash ../XPinCore/version-resource.sh "$app"
 xcrun swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macosx13.0 \
   -module-cache-path "$PWD/.build/module-cache" Sources/XPinChargeTest/UpdateTransaction.swift \
   Sources/XPinChargeTestUpdate/main.swift -o "$app/Contents/Helpers/XPinChargeTestUpdate"

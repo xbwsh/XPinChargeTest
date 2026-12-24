@@ -1,11 +1,13 @@
 // Adapted from XPinPerfTest. See LICENSE-XPinPerfTest.txt.
 import SwiftUI
+import XPinCore
 import AppKit
 import UniformTypeIdentifiers
 
 struct UpdateControls: View {
     @ObservedObject var engine: SamplingEngine
     let handlingFiles: Bool
+    @Binding var appearance: XPinAppearance
     private var busy: Bool { handlingFiles || engine.state == .running || engine.state == .paused }
 
     @State private var checkingUpdate = false
@@ -19,7 +21,24 @@ struct UpdateControls: View {
     @State private var showUpdatePopover = false
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
+            VersionInfoButton(checking: checkingUpdate || preparingUpdate) {
+                Task { await checkForUpdates(manual: true) }
+            }
+            Menu {
+                Picker("外观", selection: $appearance) {
+                    ForEach(XPinAppearance.allCases, id: \.self) { mode in
+                        Label(mode.label, systemImage: mode.icon).tag(mode)
+                    }
+                }.pickerStyle(.inline)
+            } label: {
+                Image(systemName: appearance.icon).foregroundStyle(XPin.brand).frame(width: 20, height: 24)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .foregroundStyle(XPin.brand).tint(XPin.brand)
+            .help("外观 · " + appearance.label).accessibilityLabel("外观")
+            .accessibilityValue(appearance.label)
+            Spacer(minLength: 2)
             Button {
                 Task { await handleUpdateButton() }
             } label: {
@@ -28,12 +47,12 @@ struct UpdateControls: View {
                         if let progress = updateProgress {
                             ProgressView(value: progress)
                                 .progressViewStyle(.linear)
-                                .frame(width: 64)
+                                .frame(minWidth: 24, maxWidth: 54)
                             Text("\(Int((progress * 100).rounded()))%")
                                 .font(.system(.caption, design: .monospaced))
                         } else {
                             ProgressView().controlSize(.small)
-                            Text(preparingStage.isEmpty ? "更新中" : preparingStage)
+                            Text("更新中").help(preparingStage)
                         }
                     }
                 } else if checkingUpdate {
@@ -42,16 +61,14 @@ struct UpdateControls: View {
                         Text("检查中")
                     }
                 } else if let prepared = pendingPrepared {
-                    Label("安装 v\(prepared.release.version)", systemImage: "arrow.down.circle.fill")
-                        .foregroundStyle(XPin.brand)
+                    UpdateVersionLabel(action: "安装", version: prepared.release.version)
                 } else if let release = availableRelease {
-                    Label("发现 v\(release.version)", systemImage: "arrow.down.circle.fill")
-                        .foregroundStyle(XPin.brand)
+                    UpdateVersionLabel(action: "更新", version: release.version)
                 } else {
                     Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
                 }
             }
-            .buttonStyle(.link)
+            .buttonStyle(.plain).foregroundStyle(XPin.brand).lineLimit(1)
             .font(.caption)
             .disabled(checkingUpdate || preparingUpdate)
             .help("检查 Gitee 和 GitHub 上的最新版本")
@@ -61,10 +78,10 @@ struct UpdateControls: View {
             Button {
                 chooseLocalUpdate()
             } label: {
-                Image(systemName: "folder")
+                Image(systemName: "folder").frame(width: 22, height: 24).contentShape(Rectangle())
                     .accessibilityLabel("从文件更新…")
             }
-            .buttonStyle(.link)
+            .buttonStyle(.plain).foregroundStyle(XPin.brand).lineLimit(1)
             .font(.caption)
             .disabled(checkingUpdate || preparingUpdate)
             .help("选择已下载的更新 zip（同目录需有同名 .sig 签名文件）")

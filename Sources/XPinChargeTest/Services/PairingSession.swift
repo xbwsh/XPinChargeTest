@@ -67,6 +67,16 @@ final class PairingSession: ObservableObject {
     private var known = Set<String>()
     private var hidden = Set<String>()
     private var leases: [String: [DeviceLease]] = [:]
+    private var lastDiscovery: [TestDevice]?
+    private var incompletePlatforms = Set<DevicePlatform>()
+
+    func diagnostics() -> ConnectionDiagnostics {
+        let sidebar = ChargeSidebarDevices(available: available, active: Array(active.values))
+        return ConnectionDiagnostics(adb: adb?.executable, hdc: hdc?.executable, helper: helper,
+                                     wireless: adb?.diagnosticServer, scanned: lastDiscovery,
+                                     visible: sidebar.rows + Array(active.values), incomplete: incompletePlatforms)
+    }
+
     private let adb = ADB.locate()
     private let hdc = HDC.locate()
     var hasHDC: Bool { hdc != nil }
@@ -112,14 +122,27 @@ final class PairingSession: ObservableObject {
         async let harmonyRows = harmony()
         var rows: [TestDevice] = []
         var issues: [String] = []
+        var incomplete = Set<DevicePlatform>()
         do {
             let result = try await apple
             rows += result.devices
             known.formUnion(result.devices.map(\.key))
-            if !result.wifiComplete || !result.usbComplete { issues.append("iPhone 查找不完整，请检查信任和 Wi-Fi 同步") }
-        } catch { issues.append("iPhone · " + error.localizedDescription) }
-        do { rows += try await androidRows } catch { issues.append("Android · " + error.localizedDescription) }
-        do { rows += try await harmonyRows } catch { issues.append("鸿蒙 · " + error.localizedDescription) }
+            if !result.wifiComplete || !result.usbComplete {
+                incomplete.insert(.iPhone)
+                issues.append("iPhone 查找不完整，请检查信任和 Wi-Fi 同步")
+            }
+        } catch {
+            incomplete.insert(.iPhone)
+            issues.append("iPhone · " + error.localizedDescription)
+        }
+        do { rows += try await androidRows } catch {
+            incomplete.insert(.android)
+            issues.append("Android · " + error.localizedDescription)
+        }
+        do { rows += try await harmonyRows } catch {
+            incomplete.insert(.harmonyOS)
+            issues.append("鸿蒙 · " + error.localizedDescription)
+        }
         var unique = [TestDevice]()
         for row in rows.sorted(by: { ($0.state != "device" ? 1 : 0, $0.owned ? 0 : 1, $0.rowID) <
                                        ($1.state != "device" ? 1 : 0, $1.owned ? 0 : 1, $1.rowID) }) {
@@ -128,6 +151,8 @@ final class PairingSession: ObservableObject {
             }
         }
         guard revision == current, !Task.isCancelled else { return }
+        lastDiscovery = rows
+        incompletePlatforms = incomplete
         if devices != unique { devices = unique }
         status = issues.joined(separator: "\n")
         if devices.isEmpty && active.isEmpty && status.isEmpty { status = "未找到设备，请解锁手机并检查授权或 Wi-Fi。" }

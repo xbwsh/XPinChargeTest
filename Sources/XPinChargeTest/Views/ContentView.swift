@@ -194,6 +194,8 @@ struct ContentView: View {
             }
             .disabled(links.scanning || links.busy)
             .buttonStyle(XPinButton()).padding(.horizontal, 12)
+            ConnectionDiagnosticsButton(empty: links.searched && !links.scanning && links.active.isEmpty &&
+                                            !links.available.contains { $0.state == "device" }, snapshot: links.diagnostics)
             deviceSections
             Rectangle().fill(XPin.line).frame(height: 1)
             footer
@@ -269,26 +271,8 @@ struct ContentView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 8) {
-            Text("v\(UpdateService.appVersion())").font(.caption.monospacedDigit())
-                .foregroundStyle(XPin.muted).textSelection(.enabled)
-            Menu {
-                Picker("外观", selection: $appearance) {
-                    ForEach(XPinAppearance.allCases, id: \.self) { mode in
-                        Label(mode.label, systemImage: mode.icon).tag(mode)
-                    }
-                }.pickerStyle(.inline)
-            } label: {
-                Image(systemName: appearance.icon).frame(width: 20, height: 24)
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .foregroundStyle(XPin.muted)
-            .help("外观 · " + appearance.label).accessibilityLabel("外观")
-            .accessibilityValue(appearance.label)
-            Spacer(minLength: 2)
-            UpdateControls(engine: engine, handlingFiles: handlingFiles)
-        }
-        .padding(.horizontal, 18).frame(height: 50)
+        UpdateControls(engine: engine, handlingFiles: handlingFiles, appearance: $appearance)
+            .padding(.horizontal, 14).frame(height: 50)
     }
 
     private func historyRow(_ entry: HistoryEntry) -> some View {
