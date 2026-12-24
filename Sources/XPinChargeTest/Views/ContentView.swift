@@ -293,14 +293,13 @@ struct ContentView: View {
             }
             .help("查看电量曲线")
             .accessibilityHint("查看电量曲线")
-            Button { export(session) } label: { Image(systemName: "square.and.arrow.up") }
-                .help("重新导出 CSV").accessibilityLabel("重新导出 CSV").disabled(handlingFiles)
-            Button {
-                alertRoute = .confirm(title: "删除已保存的测试？",
-                    message: "将永久删除 \(session.startedAt.formatted()) 的 \(session.samples.count) 条样本。已导出的 CSV 不受影响。",
+            RecordActions(format: "CSV", context: entry.deviceNames + " · " + session.startedAt.formatted(),
+                          canExport: !session.samples.isEmpty, export: { export(session) }) {
+                alertRoute = .confirm(title: "删除这份测试记录？",
+                    message: "\(entry.deviceNames) · \(session.startedAt.formatted())\n将永久删除这份记录的 \(session.samples.count) 条样本。已导出的文件不受影响。",
                     confirmTitle: "删除", destructive: true, kind: .deleteSession(session))
-            } label: { Image(systemName: "trash").foregroundStyle(XPin.danger) }
-            .help("删除记录").accessibilityLabel("删除记录")
+            }
+            .disabled(handlingFiles)
         }.buttonStyle(.plain).font(.system(size: 12)).padding(.horizontal, 9).padding(.vertical, 6)
     }
 
@@ -391,8 +390,14 @@ struct ContentView: View {
         case .openPort(let device):
             prepare(device, confirmed: true)
         case .deleteSession(let session):
+            guard !handlingFiles, sessions.contains(where: { $0.id == session.id }) else { return }
+            do { try SessionStore.shared.delete(session) }
+            catch {
+                notify("删除失败，记录已保留。\n\(error.localizedDescription)")
+                return
+            }
+            engine.forgetFinishedSession(session.id)
             if completedSession?.id == session.id { completedSession = nil }
-            SessionStore.shared.delete(session)
             sessions.removeAll { $0.id == session.id }
             showToast("已删除该次测试记录", icon: "trash", duration: 2)
         }
@@ -494,7 +499,12 @@ struct ContentView: View {
                 Button {
                     if let session = completedSession { export(session) }
                 } label: {
-                    Label(isExporting ? "正在导出…" : "导出 CSV", systemImage: "square.and.arrow.up")
+                    if isExporting {
+                        ProgressView().controlSize(.small)
+                        Text("导出中")
+                    } else {
+                        Label("导出 CSV", systemImage: "square.and.arrow.up")
+                    }
                 }
                 .keyboardShortcut("e", modifiers: .command)
                 .disabled(handlingFiles || engine.state != .finished || completedSession?.samples.isEmpty != false)

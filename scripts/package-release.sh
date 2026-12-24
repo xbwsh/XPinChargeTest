@@ -56,8 +56,22 @@ install -m 644 LICENSE-XPinPerfTest.txt "$work/image/LICENSE.txt"
 cat > "$work/image/使用说明.txt" <<TXT
 XPinChargeTest ${version}（${arch}，macOS 13 及以上）
 
-安装
-将 XPinChargeTest 拖到「应用程序」并从那里打开。此版本为本地签名，未做 Apple 公证。
+安装与首次打开
+本应用使用本地签名，未经 Apple 公证。请确认安装包来自以下项目的发布页：
+https://github.com/xbwsh/XPinChargeTest/releases
+https://gitee.com/xbwsh/XPinChargeTest/releases
+
+1. 将 XPinChargeTest 拖到「应用程序」文件夹，双击安装后的应用。
+   如果安装在默认位置，也可以在「终端」复制执行以下命令启动：
+   open "/Applications/XPinChargeTest.app"
+2. 如果 macOS 提示无法验证开发者，且你已核实来源并信任此版本，请打开「系统设置」→「隐私与安全性」，向下滚动到「安全性」。
+   也可以在「终端」执行以下命令打开设置页：
+   open "x-apple.systempreferences:com.apple.preference.security"
+3. 核对被阻止的应用名称为 XPinChargeTest，点击「仍要打开」，再按系统提示确认「打开」。
+
+如果系统提示应用「已损坏」或「将损坏你的电脑」，请停止安装，从项目发布页重新下载并核实文件。不要关闭系统安全保护。
+Apple 说明：https://support.apple.com/zh-cn/102445
+
 请允许本地网络访问。手机与 Mac 要连接同一可互访的 Wi-Fi。
 
 充电测试

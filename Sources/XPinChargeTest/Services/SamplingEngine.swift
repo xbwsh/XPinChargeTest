@@ -130,6 +130,22 @@ final class SamplingEngine: ObservableObject {
         if state == .paused { resume(); return }
 
         sessionID = UUID()
+        clearMeasurements()
+        sessionStart = Date()
+        segmentStart = sessionStart
+        state = .running
+        beginKeepAwake()
+        startDisplayTimer()
+        startSamplingLoop()
+    }
+
+    func forgetFinishedSession(_ id: UUID) {
+        guard state == .finished, id == sessionID else { return }
+        clearMeasurements()
+        state = .idle
+    }
+
+    private func clearMeasurements() {
         draftCursor = 0
         elapsedSeconds = 0
         samples = []
@@ -138,12 +154,6 @@ final class SamplingEngine: ObservableObject {
         accumulated = 0
         sampleIndex = 0
         lastDraftSavedAt = .distantPast
-        sessionStart = Date()
-        segmentStart = sessionStart
-        state = .running
-        beginKeepAwake()
-        startDisplayTimer()
-        startSamplingLoop()
     }
 
     func pause() {
@@ -201,6 +211,7 @@ final class SamplingEngine: ObservableObject {
         samplingTask = nil
         stopDisplayTimer()
         endKeepAwake()
+        sessionID = session.id
         samples = session.samples
         staleSampleCount = session.samples.filter(\.isStale).count
         recentByDevice = [:]

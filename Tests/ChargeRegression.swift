@@ -113,6 +113,18 @@ struct ChargeRegression {
         precondition(store.loadDraft()?.samples == session.samples)
         store.clearDraft()
         precondition(store.loadDraft() == nil)
+        _ = try store.save(session).get()
+        try store.delete(session)
+        engine.forgetFinishedSession(UUID())
+        precondition(engine.state == .finished && engine.sampleCount > 0)
+        engine.forgetFinishedSession(session.id)
+        precondition(engine.state == .idle && engine.sampleCount == 0 && engine.elapsedSeconds == 0)
+        precondition(engine.recentSamples(for: sources[0].id).isEmpty)
+        precondition(store.loadAll().isEmpty)
+        do {
+            try store.delete(session)
+            preconditionFailure("missing record reported as deleted")
+        } catch CocoaError.fileNoSuchFile {}
         print("PASS cached readings suppressed, same levels retained, mixed connectivity, recovery and CSV")
     }
 

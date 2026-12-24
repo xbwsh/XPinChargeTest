@@ -53,7 +53,7 @@ Android 和 Harmony 仅在用户确认后才会尝试重启手机调试服务。
 3. **开始记录**　确认三台手机都出现在「已连接」列表中，接入待测充电器并点击「开始」。测试中可以查看各设备的电量、充电状态和已用时间，也可以暂停和继续。
 4. **导出与比较**　点击「结束测试」自动保存到测试记录。需要文件时点击「导出 CSV」，分别保存每台手机的数据。在 Excel 中以时间为横轴、电量为纵轴绘制曲线，比较各机型首次达到 80% 的时间。
 
-测试运行期间，应用会阻止 Mac 因空闲而休眠，并约每 10 秒追加一次新样本到草稿。异常退出后可在下次启动时选择恢复。已完成的测试保存在本机，随时可以从历史记录重新导出。
+测试运行期间，应用会阻止 Mac 因空闲而休眠，并约每 10 秒追加一次新样本到草稿。异常退出后可在下次启动时选择恢复。已完成的测试保存在本机。点击侧栏「测试记录」中的记录查看曲线，右侧两个按钮依次为「导出 CSV」和「删除记录」。删除需要确认，不影响已导出的文件和其他测试。
 
 ## 数据能说明什么
 
@@ -70,7 +70,7 @@ XPinChargeTest 记录的是**设备系统上报的电量百分比**。它适合�
 
 ## 运行环境与设备接入
 
-当前版本为 **v0.0.4（Build 10）**，随项目提供的应用适用于 Apple Silicon Mac，最低系统版本为 macOS 13。
+当前版本为 **v0.0.5（Build 11）**，随项目提供的应用适用于 Apple Silicon Mac，最低系统版本为 macOS 13。
 
 | 设备 | 配对准备 | 内置工具 |
 | --- | --- | --- |
@@ -84,16 +84,16 @@ XPinChargeTest 记录的是**设备系统上报的电量百分比**。它适合�
 
 ## 安装与升级
 
-如果旧版点击「安装」没有反应，请先结束测试并退出应用，再用 v0.0.4 的 DMG 覆盖安装一次。无需删除历史记录。
+如果旧版点击「安装」没有反应，请先结束测试并退出应用，再用 v0.0.5 的 DMG 覆盖安装一次。无需删除历史记录。
 
-打开 [DMG 安装包](https://github.com/xbwsh/XPinChargeTest/releases/download/v0.0.4/XPinChargeTest-0.0.4-arm64.dmg)，将应用拖到「应用程序」，从那里打开并允许本地网络访问。当前为本地签名版本，未做 Apple 公证。从 1.0.x 切换到本版需手动安装，原有测试记录路径保持不变。
+打开 [DMG 安装包](https://github.com/xbwsh/XPinChargeTest/releases/download/v0.0.5/XPinChargeTest-0.0.5-arm64.dmg)，将应用拖到「应用程序」，从那里打开并允许本地网络访问。当前为本地签名版本，未做 Apple 公证。从 1.0.x 切换到本版需手动安装，原有测试记录路径保持不变。
 
 侧栏支持检查更新，也可点击文件夹按钮选择带同名 .zip.sig 的更新包。测试中、暂停时或导出未完成时无法安装更新。更新后需重新选择设备。
 
-[Gitee 下载](https://gitee.com/xbwsh/XPinChargeTest/releases/tag/v0.0.4) · [工程结构](docs/ARCHITECTURE.md) · [构建与发布](docs/BUILD_AND_RELEASE.md) · [测试流程](docs/PRODUCT_SPEC.md)
+[Gitee 下载](https://gitee.com/xbwsh/XPinChargeTest/releases/tag/v0.0.5) · [工程结构](docs/ARCHITECTURE.md) · [构建与发布](docs/BUILD_AND_RELEASE.md) · [测试流程](docs/PRODUCT_SPEC.md)
 
 ## 构建时依赖 XPinCore
 
-本版使用 XPinCore v0.0.3，可从 [GitHub](https://github.com/xbwsh/XPinCore/tree/v0.0.3) 或 [Gitee](https://gitee.com/xbwsh/XPinCore/tree/v0.0.3) 获取源码。
+本版使用 XPinCore v0.0.4，可从 [GitHub](https://github.com/xbwsh/XPinCore/tree/v0.0.4) 或 [Gitee](https://gitee.com/xbwsh/XPinCore/tree/v0.0.4) 获取源码。
 
 在同一父目录下放置本仓库和 `XPinCore/`，目录名保留不变。运行 `./scripts/test.sh` 和 `./scripts/build-app.sh --dev`。构建脚本通过 SwiftPM 静态链接公共库，Rust 助手直接引用公共 Bonjour 模块。运行应用无需安装公共库。每个应用单独管理更新签名、设备会话和记录。两个新版同时运行时，同一台设备允许并行读取，采集中会阻止另一端重启调试服务或移除正在使用的 HDC 连接。

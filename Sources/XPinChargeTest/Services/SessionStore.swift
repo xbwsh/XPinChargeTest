@@ -115,10 +115,10 @@ final class SessionStore {
         }.value
     }
 
-    func delete(_ session: TestSession) {
+    func delete(_ session: TestSession) throws {
         lock.lock(); defer { lock.unlock() }
         let url = directory.appendingPathComponent("\(session.id.uuidString).json")
-        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.removeItem(at: url)
     }
 
     // MARK: - 运行中草稿
