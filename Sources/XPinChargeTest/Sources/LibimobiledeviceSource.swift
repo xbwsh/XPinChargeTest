@@ -70,6 +70,7 @@ final class LibimobiledeviceSource: BatteryDataSource {
     private var infoCache: [String: (name: String, model: String, type: String, at: Date)] = [:]
     private var lastKnownDevices: [BatteryDevice] = []
 
+    private var closed = false
     private var channels: [String: IOSBatteryChannel] = [:]
 
     init(helpers: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers", isDirectory: true)) {
@@ -98,6 +99,15 @@ final class LibimobiledeviceSource: BatteryDataSource {
         activeKeys.insert(key)
         syncActiveSnapshotUnlocked()
         return true
+    }
+
+    func shutdown() {
+        lock.lock(); defer { lock.unlock() }
+        closed = true
+        channels.removeAll()
+        activeKeys.removeAll()
+        lastKnownDevices.removeAll()
+        syncActiveSnapshotUnlocked()
     }
 
     func deactivate(_ key: String) {
@@ -207,6 +217,7 @@ final class LibimobiledeviceSource: BatteryDataSource {
 
     /// 仅为用户选择的设备建立无线电量通道。
     private func readBattery(_ key: String) -> (level: Int, charging: Bool)? {
+        guard !closed else { return nil }
         guard let helperURL else { return nil }
         // One reconnect on failure, including after the helper's idle shutdown.
         // Limit a failed cold start to one handshake per refresh.

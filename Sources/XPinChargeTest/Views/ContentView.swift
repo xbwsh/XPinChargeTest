@@ -113,7 +113,11 @@ struct ContentView: View {
         .task { await links.watch(engine) }
         .task { await links.guardUSB(engine) }
         .onChange(of: links.pauseReason) { reason in
-            if let reason { notify(reason); links.pauseReason = nil }
+            if let reason {
+                if CaptureBackground.shared.hidden { CaptureBackground.shared.reopen() }
+                notify(reason)
+                links.pauseReason = nil
+            }
         }
         .alert(item: $alertRoute) { route in
             alert(for: route)
@@ -122,15 +126,23 @@ struct ContentView: View {
             AppDelegate.cleanup = { [engine, links] in
                 engine.pause()
                 SessionStore.shared.flushDraft()
-                await links.close()
+                return links.beginShutdown(phone: engine.source(for: "libimobiledevice") as? LibimobiledeviceSource)
             }
 #if DEBUG
             AutoTest.shared.startIfNeeded()
 #endif
-            // 测试进行中退出时弹确认
-            AppDelegate.isTesting = { [engine] in
-                MainActor.assumeIsolated {
-                    engine.state == .running || engine.state == .paused
+            AppDelegate.handlingFiles = { handlingFiles }
+            let background = CaptureBackground.shared
+            background.menu {
+                ChargeMenu(engine: engine, links: links, devices: { monitoredDevices },
+                           duration: formatDuration, resume: beginTest, finish: finishTest)
+            }
+            engine.onStateChange = { state in
+                switch state {
+                case .running: background.update(.running)
+                case .paused: background.update(.paused)
+                case .finished: background.update(.saving)
+                case .idle: background.update(.idle)
                 }
             }
             async let history = SessionStore.shared.loadHistory()
@@ -516,7 +528,10 @@ struct ContentView: View {
         // 编码/写盘放到后台，避免大会话草稿阻塞主线程
         isSaving = true
         Task {
-            defer { isSaving = false }
+            defer {
+                isSaving = false
+                CaptureBackground.shared.update(.idle)
+            }
             switch await SessionStore.shared.saveAsync(session) {
             case .success:
                 saveProgress(session.id, [])
@@ -753,7 +768,10 @@ struct ContentView: View {
         completedSession = session
         isSaving = true
         Task { @MainActor in
-            defer { isSaving = false }
+            defer {
+                isSaving = false
+                CaptureBackground.shared.update(.idle)
+            }
             switch await SessionStore.shared.saveAsync(session) {
             case .success:
                 saveProgress(session.id, [])
@@ -866,11 +884,15 @@ struct ContentView: View {
     }
 
     private func beginTest() {
+        guard !handlingFiles else { return }
         Task {
             do {
                 try await links.begin(engine)
                 completedSession = nil
-            } catch { notify(error.localizedDescription) }
+            } catch {
+                if CaptureBackground.shared.hidden { CaptureBackground.shared.reopen() }
+                notify(error.localizedDescription)
+            }
         }
     }
 
@@ -904,3 +926,39 @@ private enum AlertRoute: Identifiable {
     }
 }
 
+
+private struct ChargeMenu: View {
+    @ObservedObject var engine: SamplingEngine
+    @ObservedObject var links: PairingSession
+    let devices: () -> [BatteryDevice]
+    let duration: (Double) -> String
+    let resume: () -> Void
+    let finish: () -> Void
+
+    var body: some View {
+        let rows = devices()
+        VStack(spacing: 12) {
+            Label(duration(engine.elapsedSeconds), systemImage: "timer")
+                .monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
+            ScrollView {
+                VStack(spacing: 12) {
+                    ForEach(rows) { device in
+                        let offline = device.lastUpdate == nil || device.batteryLevel < 0
+                        CaptureMenuRow(device.deviceName, detail: offline ? "离线" :
+                            "\(device.levelText) · \(device.chargingState.rawValue)")
+                    }
+                }
+            }.frame(height: CGFloat(min(5, rows.count)) * 60)
+            HStack {
+                if engine.state == .paused {
+                    Button("继续测试") { if engine.state == .paused { resume() } }
+                } else {
+                    Button("暂停测试", action: engine.pause)
+                }
+                Spacer()
+                Button("结束测试", action: finish)
+            }
+            .disabled(links.busy || AppDelegate.handlingFiles?() == true)
+        }
+    }
+}

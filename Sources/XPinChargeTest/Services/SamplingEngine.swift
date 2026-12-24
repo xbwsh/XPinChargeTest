@@ -1,3 +1,4 @@
+import XPinCore
 import Foundation
 import Combine
 
@@ -25,6 +26,9 @@ final class SamplingEngine: ObservableObject {
     var onRunChange: ((Bool) -> Void)?
     @Published var state: RunState = .idle {
         didSet {
+            guard oldValue != state else { return }
+            wakeLock = state == .running ? CaptureWakeLock() : nil
+            onStateChange?(state)
             if (state == .running) != (oldValue == .running) { onRunChange?(state == .running) }
         }
     }
@@ -50,7 +54,8 @@ final class SamplingEngine: ObservableObject {
     private var lastDraftSavedAt: Date = .distantPast
     private let draftInterval: TimeInterval = 10
     /// 测试期间防止系统空闲休眠，允许显示器息屏
-    private var wakeActivity: NSObjectProtocol?
+    private var wakeLock: CaptureWakeLock?
+    var onStateChange: ((RunState) -> Void)?
 
     init(sources: [BatteryDataSource], store: SessionStore = .shared) {
         self.store = store
@@ -60,24 +65,6 @@ final class SamplingEngine: ObservableObject {
     deinit {
         samplingTask?.cancel()
         displayTimer?.invalidate()
-        if let wakeActivity {
-            ProcessInfo.processInfo.endActivity(wakeActivity)
-        }
-    }
-
-    private func beginKeepAwake() {
-        guard wakeActivity == nil else { return }
-        wakeActivity = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiated, .idleSystemSleepDisabled],
-            reason: "充电测试进行中：保持系统唤醒，确保每秒采样与 WiFi/USB 连接不中断"
-        )
-    }
-
-    private func endKeepAwake() {
-        if let wakeActivity {
-            ProcessInfo.processInfo.endActivity(wakeActivity)
-            self.wakeActivity = nil
-        }
     }
 
     /// 获取指定平台的数据源（用于无线切换等操作）
@@ -134,7 +121,6 @@ final class SamplingEngine: ObservableObject {
         sessionStart = Date()
         segmentStart = sessionStart
         state = .running
-        beginKeepAwake()
         startDisplayTimer()
         startSamplingLoop()
     }
@@ -165,7 +151,6 @@ final class SamplingEngine: ObservableObject {
         state = .paused
         samplingTask?.cancel()
         samplingTask = nil
-        endKeepAwake()
         saveDraftNow()
     }
 
@@ -173,7 +158,6 @@ final class SamplingEngine: ObservableObject {
         guard state == .paused else { return }
         segmentStart = Date()
         state = .running
-        beginKeepAwake()
         startDisplayTimer()
         startSamplingLoop()
     }
@@ -186,7 +170,6 @@ final class SamplingEngine: ObservableObject {
         samplingTask?.cancel()
         samplingTask = nil
         stopDisplayTimer()
-        endKeepAwake()
         elapsedSeconds = accumulated
         state = .finished
 
@@ -210,7 +193,6 @@ final class SamplingEngine: ObservableObject {
         samplingTask?.cancel()
         samplingTask = nil
         stopDisplayTimer()
-        endKeepAwake()
         sessionID = session.id
         samples = session.samples
         staleSampleCount = session.samples.filter(\.isStale).count

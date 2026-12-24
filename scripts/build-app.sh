@@ -4,9 +4,9 @@ cd "$(dirname "$0")/.."
 source scripts/env.sh
 [[ $(uname -m) == arm64 ]] || { echo "需要 Apple Silicon Mac"; exit 1; }
 case "${1:-}" in
-    --dev) flags=(-Onone -D DEBUG); channel=development ;;
+    --dev|--sync-dev) flags=(-Onone -D DEBUG); channel=development ;;
     "") flags=(-O); channel=release ;;
-    *) echo "用法：$0 [--dev]" >&2; exit 1 ;;
+    *) echo "用法：$0 [--dev|--sync-dev]" >&2; exit 1 ;;
 esac
 mkdir -p dist .build/module-cache
 work=$(mktemp -d "$PWD/dist/.xpin-build.XXXXXXXX")
@@ -33,6 +33,11 @@ mv "$app/Contents/MacOS/XPinChargeTest.dSYM" "$work/XPinChargeTest.app.dSYM"
 strip -S "$app/Contents/MacOS/XPinChargeTest"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
+# After publishing, install from staging and keep the release bundle and symbols intact.
+if [[ "${1:-}" == --sync-dev ]]; then
+    xcrun swift "$core_dir/install-dev.swift" "$app"
+    exit 0
+fi
 if [[ -d "$dest" ]]; then mv "$dest" "$work/previous.app"; fi
 mv "$app" "$dest"
 if [[ -d "$dest.dSYM" ]]; then mv "$dest.dSYM" "$work/previous.dSYM"; fi

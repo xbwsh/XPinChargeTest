@@ -1,3 +1,4 @@
+import XPinCore
 import SwiftUI
 import AppKit
 
@@ -16,38 +17,42 @@ struct XPinChargeTestApp: App {
 
     var body: some Scene {
         Window("XPinChargeTest", id: "dashboard") {
-            ContentView()
+            ContentView().background(CaptureWindowHandler())
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 828)
+        CaptureMenu("充电测试", systemImage: "battery.100.bolt")
     }
 }
 
 /// 退出前确认：测试进行中退出会中断采集（草稿保留可恢复），需用户确认
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// 由 ContentView 注入"当前是否处于测试中"
-    static var isTesting: (() -> Bool)?
+    static var handlingFiles: (() -> Bool)?
+    static var cleanup: (@MainActor () -> Task<Void, Never>)?
 
-    static var cleanup: (@MainActor () async -> Void)?
-
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let testing = AppDelegate.isTesting?() ?? false
-        guard testing else { return finish(sender) }
-        let alert = NSAlert()
-        alert.messageText = "测试仍在进行"
-        alert.informativeText = "退出将中断当前测试。已采集的数据会作为草稿保留，下次启动时可以恢复。\n确定要退出吗？"
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "退出")
-        alert.addButton(withTitle: "取消")
-        return alert.runModal() == .alertFirstButtonReturn ? finish(sender) : .terminateCancel
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        CaptureBackground.shared.phase == .idle
     }
 
-    private func finish(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let cleanup = Self.cleanup else { return .terminateNow }
-        Task { @MainActor in
-            await cleanup()
-            sender.reply(toApplicationShouldTerminate: true)
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        !CaptureBackground.shared.reopen()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let background = CaptureBackground.shared
+        if Self.handlingFiles?() == true || background.phase == .saving {
+            let alert = NSAlert()
+            alert.messageText = "请等待保存或导出完成后再退出"
+            alert.runModal()
+            return .terminateCancel
         }
-        return .terminateLater
+        if background.phase != .idle && !background.confirmQuit(
+            title: "停止充电测试并退出？",
+            message: "已采集的数据会作为草稿保留，下次启动时可以恢复。",
+            action: "停止测试并退出"
+        ) { return .terminateCancel }
+        guard let cleanup = Self.cleanup else { return .terminateNow }
+        return background.terminate { cleanup() }
     }
 }

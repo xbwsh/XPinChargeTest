@@ -4,6 +4,14 @@
 
 XPinChargeTest是一款面向移动设备测试人员的 macOS 应用，支持在同一窗口监控 iPhone、iPad、Android 和鸿蒙设备。测试人员可以实时查看各设备的电量和充电状态，结束后按设备导出 CSV，用于绘制充电曲线、比较不同机型或不同充电方案的表现。
 
+## 后台测试
+
+启动和定时扫描会复用已有调试服务，检测到对应的 USB 调试接口时才按需启动服务。如果设备没有自动出现，请点击「查找设备」进行完整扫描。
+
+测试时点击红色关闭按钮或按 ⌘W 会隐藏主窗口，采集继续。点击菜单栏的电池图标，可查看电量、充电状态和测试时长，暂停、继续或结束测试。暂停后也可以隐藏窗口，继续测试前仍会检查 USB 连接。点击程序坞图标或菜单栏中的「打开主窗口」即可返回。隐藏期间最后一项测试结束后，主窗口会重新显示结果。
+
+采集中会阻止 Mac 因空闲自动休眠，允许屏幕熄灭。请勿合盖或手动让 Mac 睡眠。按 ⌘Q 可确认停止测试并退出。空闲时关闭主窗口会退出应用。
+
 ## 侧栏
 
 「设备」页置顶正在监控的任务，点击「已知设备」可折叠列表。「记录」页按日期分组，可按设备和导出状态筛选。可按设备名搜索全部已保存记录。首次加载旧记录时会在后台生成摘要，之后只在查看曲线或导出时读取完整采样。旧记录未保存导出状态时显示问号，多台设备只导出一部分时显示半圆。橙点表示未导出，对勾表示已导出。切换标签不会停止测试。
@@ -76,7 +84,7 @@ XPinChargeTest 记录的是**设备系统上报的电量百分比**。它适合�
 
 ## 运行环境与设备接入
 
-当前版本为 **v0.0.6（Build 12）**，随项目提供的应用适用于 Apple Silicon Mac，最低系统版本为 macOS 13。
+当前版本为 **v0.0.7（Build 13）**，随项目提供的应用适用于 Apple Silicon Mac，最低系统版本为 macOS 13。
 
 | 设备 | 配对准备 | 内置工具 |
 | --- | --- | --- |
@@ -90,17 +98,17 @@ XPinChargeTest 记录的是**设备系统上报的电量百分比**。它适合�
 
 ## 安装与升级
 
-如果旧版点击「安装」没有反应，请先结束测试并退出应用，再用 v0.0.6 的 DMG 覆盖安装一次。无需删除历史记录。
+如果旧版点击「安装」没有反应，请先结束测试并退出应用，再用 v0.0.7 的 DMG 覆盖安装一次。无需删除历史记录。
 
-打开 [DMG 安装包](https://github.com/xbwsh/XPinChargeTest/releases/download/v0.0.6/XPinChargeTest-0.0.6-arm64.dmg)，将应用拖到「应用程序」，从那里打开并允许本地网络访问。当前为本地签名版本，未做 Apple 公证。从 1.0.x 切换到本版需手动安装，原有测试记录路径保持不变。
+打开 [DMG 安装包](https://github.com/xbwsh/XPinChargeTest/releases/download/v0.0.7/XPinChargeTest-0.0.7-arm64.dmg)，将应用拖到「应用程序」，从那里打开并允许本地网络访问。当前为本地签名版本，未做 Apple 公证。从 1.0.x 切换到本版需手动安装，原有测试记录路径保持不变。
 
 侧栏支持检查更新，也可点击文件夹按钮选择带同名 .zip.sig 的更新包。测试中、暂停时或导出未完成时无法安装更新。更新后需重新选择设备。
 
-[Gitee 下载](https://gitee.com/xbwsh/XPinChargeTest/releases/tag/v0.0.6) · [工程结构](docs/ARCHITECTURE.md) · [构建与发布](docs/BUILD_AND_RELEASE.md) · [测试流程](docs/PRODUCT_SPEC.md)
+[Gitee 下载](https://gitee.com/xbwsh/XPinChargeTest/releases/tag/v0.0.7) · [工程结构](docs/ARCHITECTURE.md) · [构建与发布](docs/BUILD_AND_RELEASE.md) · [测试流程](docs/PRODUCT_SPEC.md)
 
 ## 构建时依赖 XPinCore
 
-本版使用 XPinCore v0.0.5，可从 [GitHub](https://github.com/xbwsh/XPinCore/tree/v0.0.5) 或 [Gitee](https://gitee.com/xbwsh/XPinCore/tree/v0.0.5) 获取源码。
+本版使用 XPinCore v0.0.6，可从 [GitHub](https://github.com/xbwsh/XPinCore/tree/v0.0.6) 或 [Gitee](https://gitee.com/xbwsh/XPinCore/tree/v0.0.6) 获取源码。
 
 在同一父目录下放置本仓库和 `XPinCore/`，目录名保留不变。运行 `./scripts/test.sh` 和 `./scripts/build-app.sh --dev`。构建脚本通过 SwiftPM 静态链接公共库，Rust 助手直接引用公共 Bonjour 模块。运行应用无需安装公共库。每个应用单独管理更新签名、设备会话和记录。两个新版同时运行时，同一台设备允许并行读取，采集中会阻止另一端重启调试服务或移除正在使用的 HDC 连接。
 

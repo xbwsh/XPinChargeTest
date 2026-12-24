@@ -78,6 +78,7 @@ final class PairingSession: ObservableObject {
     // Background scans are passive. User actions supersede them without
     // disabling the sidebar or letting a late scan overwrite newer results.
     private var revision = 0
+    private var shuttingDown = false
     private var known = Set<String>()
     private var hidden = Set<String>()
     private var leases: [String: [DeviceLease]] = [:]
@@ -109,12 +110,12 @@ final class PairingSession: ObservableObject {
 
     private func android(manual: Bool) async throws -> [TestDevice] {
         guard let adb else { throw CommandError.failed("未找到 ADB") }
-        return try await adb.devices(verifyWireless: manual)
+        return try await adb.devices(verifyWireless: manual, discovery: manual ? .explicit : .automatic)
     }
 
-    private func harmony() async throws -> [TestDevice] {
+    private func harmony(manual: Bool) async throws -> [TestDevice] {
         guard let hdc else { throw CommandError.failed(HDC.missingToolMessage) }
-        return try await hdc.devices()
+        return try await hdc.devices(discovery: manual ? .explicit : .automatic)
     }
 
     func search(manual: Bool) async {
@@ -124,7 +125,14 @@ final class PairingSession: ObservableObject {
         await scan(manual: manual, background: !manual)
     }
 
+    private let discoveryTasks = DiscoveryTasks()
+
     private func scan(manual: Bool, background: Bool = false) async {
+        await discoveryTasks.run { await self.performScan(manual: manual, background: background) }
+    }
+
+    private func performScan(manual: Bool, background: Bool) async {
+        guard !shuttingDown else { return }
         revision += 1
         let current = revision
         if !background { scanning = true }
@@ -133,7 +141,7 @@ final class PairingSession: ObservableObject {
         let skip = Set(active.values.filter { $0.platform == .iPhone }.map(\.id))
         async let apple = AppleScan.find(helper, known: known, skipping: skip)
         async let androidRows = android(manual: manual)
-        async let harmonyRows = harmony()
+        async let harmonyRows = harmony(manual: manual)
         var rows: [TestDevice] = []
         var issues: [String] = []
         var incomplete = Set<DevicePlatform>()
@@ -206,10 +214,10 @@ final class PairingSession: ObservableObject {
 
     private func checkHistory(_ engine: SamplingEngine, only: String? = nil) async {
         let now = ProcessInfo.processInfo.systemUptime
-        guard engine.state != .running else { return }
+        guard !shuttingDown, engine.state != .running else { return }
         let peers = only.map { id in offlinePeers.filter { $0.id == id } } ?? Array(offlinePeers.prefix(5))
         let services = peers.contains { $0.platform == .android && now >= (checks[$0.id]?.next ?? 0) }
-            ? await adb?.advertisedServices() ?? "" : ""
+            ? await adb?.historyServices() ?? "" : ""
         for peer in peers {
             guard !Task.isCancelled, !busy, !scanning, pending == nil, engine.state != .running else { return }
             guard now >= (checks[peer.id]?.next ?? 0), !devices.contains(where: { WirelessPeer($0)?.id == peer.id }) else { continue }
@@ -334,7 +342,7 @@ final class PairingSession: ObservableObject {
     }
 
     func guardUSB(_ engine: SamplingEngine) async {
-        while !Task.isCancelled {
+        while !shuttingDown && !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             guard engine.state == .running else { continue }
             do { try await checkUSB(Array(active.values)) }
@@ -387,7 +395,7 @@ final class PairingSession: ObservableObject {
     func watch(_ engine: SamplingEngine) async {
         await search(manual: false)
         await checkHistory(engine)
-        while !Task.isCancelled {
+        while !shuttingDown && !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(engine.state == .running ? 3 : 10)) }
             catch { return }
             if engine.state == .running { refreshHistory(); await recoverReaders(engine); continue }
@@ -594,12 +602,20 @@ final class PairingSession: ObservableObject {
         if let failure { throw CommandError.failed("已从应用移除，未确认无线通道已断开。 " + failure.localizedDescription) }
     }
 
-    func close() async {
+    func close() async { await beginShutdown().value }
+
+    func beginShutdown(phone: LibimobiledeviceSource? = nil) -> Task<Void, Never> {
+        shuttingDown = true
+        discoveryTasks.shutdown()
         updatePresence(false)
         revision += 1
         pendingLeases.removeAll()
         leases.removeAll()
-        await adb?.closeWirelessSession()
-        await hdc?.closeWirelessSession()
+        return Task.detached(priority: .userInitiated) { [adb, hdc] in
+            async let android: Void = adb?.closeWirelessSession() ?? ()
+            async let harmony: Void = hdc?.closeWirelessSession() ?? ()
+            phone?.shutdown()
+            _ = await (android, harmony)
+        }
     }
 }
