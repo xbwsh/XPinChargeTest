@@ -49,44 +49,6 @@ struct WirelessPanel: View {
     }
 }
 
-struct DiscoveryRow: View {
-    let device: TestDevice
-    let ready: Bool
-    let disconnecting: Bool
-    let select: () -> Void
-    let disconnect: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(device.name).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
-            CaptureNotice(device.physicalID)
-            HStack(spacing: 5) {
-                Text(device.platform.rawValue)
-                Image(systemName: device.isWireless ? "wifi" : "cable.connector")
-                Text(device.transport ?? "USB")
-                Spacer(minLength: 0)
-                if disconnecting {
-                    ProgressView().controlSize(.mini)
-                    Text("正在断开")
-                } else {
-                    if device.state != "device" {
-                        Text(device.state == "unauthorized" ? "待授权" : "离线").foregroundStyle(XPin.warning)
-                    } else {
-                        Button(action: select) {
-                            if ready {
-                                Text("可拔线").connectionBadge()
-                            } else {
-                                Label(device.isWireless ? "连接" : "转无线", systemImage: "wifi").connectionBadge()
-                            }
-                        }
-                    }
-                    ChargeDisconnect(device: device, action: disconnect)
-                }
-            }.font(.system(size: 11)).foregroundStyle(XPin.muted)
-        }.buttonStyle(.plain).padding(.horizontal, 11).padding(.vertical, 7).frame(minHeight: 58)
-    }
-}
-
 struct ChargeDisconnect: View {
     let device: TestDevice
     let action: () -> Void

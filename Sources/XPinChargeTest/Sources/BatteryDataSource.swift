@@ -38,3 +38,8 @@ protocol BatteryDataSource {
     func isActive(_ key: String) -> Bool
     func deactivate(_ key: String)
 }
+
+/// Sources with independently addressable readers do not need a platform-wide barrier.
+protocol DeviceBatterySource: BatteryDataSource {
+    func refreshDevice(_ key: String) async -> BatteryDevice?
+}

@@ -11,8 +11,10 @@ struct ChargeRegression {
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/XPinChargeTestIOS"), to: helper)
         let source = LibimobiledeviceSource(helpers: folder)
         let initial = await source.refresh()
-        let scan = try await AppleScan.find(helper, known: [], skipping: [])
+        let scan = try await AppleScan.find(helper, inspect: [], skipping: [])
         precondition(initial.devices.isEmpty && scan.devices.count == 2)
+        precondition(scan.devices.allSatisfy { $0.name == "iPhone18promax" && $0.iOSVersion == "iOS 27.3" })
+        precondition(WirelessPeer(scan.devices[1])?.name == "iPhone18promax")
         precondition(scan.devices[0].samePhone(as: scan.devices[1]) && scan.devices[1].key == "demo")
         precondition(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("starts").path))
         precondition(source.activate("demo"))
@@ -23,6 +25,10 @@ struct ChargeRegression {
         try Data().write(to: folder.appendingPathComponent("bad"))
         let failed = await source.refresh()
         precondition(failed.devices.first?.batteryLevel == -1 && !failed.status.isReady && failed.devices.first?.lastUpdate == recovered.devices.first?.lastUpdate)
+        precondition(source.isActive("demo"))
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("bad"))
+        let resumed = await source.refresh()
+        precondition(resumed.devices.first?.batteryLevel == 41 && resumed.status.isReady)
         source.deactivate("demo")
         let idle = await source.refresh()
         precondition(idle.devices.first?.lastUpdate == nil && !source.isActive("demo"))
@@ -38,11 +44,15 @@ struct ChargeRegression {
         let script = """
         #!/bin/bash
         cd "$(dirname "$0")" || exit 1
+        if [[ $1 == tconn ]]; then touch unwanted; exit 1; fi
         if [[ $1 == list ]]; then
             echo "192.0.2.1:5555 TCP Offline"
             echo "test USB Connected"
         elif [[ $2 == test ]]; then
-            if [[ $4 == 'bm get -u' ]]; then
+            if [[ $4 == *'param get'* && $4 != *'bm get -u'* ]]; then
+                echo "const.product.name=HUAWEI Mate 70 Pro+ "
+                echo "const.product.model=PLA-AL10"
+            elif [[ $4 == 'bm get -u' ]]; then
                 if [[ -f retry ]]; then printf '%064d\n' 1; else touch retry; fi
             fi
         elif [[ $2 == 192.0.2.2:5555 ]]; then
@@ -52,6 +62,9 @@ struct ChargeRegression {
         try script.write(to: tool, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
         let client = HDC(executable: tool)
+        let labels = try await client.devices(inspect: [], includeNames: true)
+        precondition(labels.first?.name == "HUAWEI Mate 70 Pro+" && labels.first?.modelCode == "PLA-AL10")
+        precondition(labels.first?.hardwareSerial == nil && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("retry").path))
         let devices = try await client.devices()
         let expected = String(repeating: "0", count: 63) + "1"
         precondition(devices.count == 1 && devices.first?.hardwareSerial == expected)
@@ -63,6 +76,12 @@ struct ChargeRegression {
             _ = try await client.battery("192.0.2.2:5555", expected: expected)
             fatalError("wrong device accepted")
         } catch CommandError.failed(let message) { precondition(message.contains("身份已变化")) }
+        do {
+            _ = try await client.battery("192.0.2.1:5555", expected: expected)
+            fatalError("offline battery accepted")
+        } catch {
+            precondition(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("unwanted").path))
+        }
         print("PASS Harmony identity retry, stale transport filtering, offline diagnosis and mismatch rejection")
     }
 
@@ -137,10 +156,20 @@ struct ChargeRegression {
         let helper = dir.appendingPathComponent("XPinChargeTestIOS")
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/XPinChargeTestIOS"), to: helper)
         let store = WirelessHistoryStore(directory: dir)
-        let links = PairingSession(helper: helper, store: store)
+        let links = PairingSession(helper: helper, store: store, adb: nil, hdc: nil)
         let source = LibimobiledeviceSource(helpers: dir)
         let engine = SamplingEngine(sources: [source], store: SessionStore(directory: dir))
         let phone = TestDevice(id: "wifi:demo", state: "device", transport: "Wi-Fi", platform: .iPhone)
+        let watch = Task { await links.watch(engine) }
+        try await Task.sleep(for: .milliseconds(100))
+        watch.cancel()
+        await watch.value
+        precondition(!links.searched && links.devices.isEmpty && links.active.isEmpty)
+        await links.search()
+        precondition(links.available.contains { $0.id == phone.id } && links.active.isEmpty &&
+                     !source.isActive("demo") && links.history.isEmpty)
+        let target = try await links.wireless(links.available.first { $0.id == phone.id }!)
+        precondition(target.appleName == "iPhone18promax")
         let cable = dir.appendingPathComponent("plugged")
         try Data().write(to: cable)
         do {
@@ -152,6 +181,10 @@ struct ChargeRegression {
         try await links.attach(phone, engine: engine)
         let saved = try store.load()
         precondition(saved.first?.serial == "demo")
+        let peer = saved[0]
+        precondition(!store.canForget(peer))
+        links.refreshHistory(forgetting: [peer.id])
+        precondition(links.history == saved && links.status.contains("无法忘记"))
         try Data().write(to: cable)
         do {
             try await links.begin(engine)
@@ -164,6 +197,7 @@ struct ChargeRegression {
         try Data().write(to: cable)
         for _ in 0..<60 where engine.state == .running { try await Task.sleep(for: .milliseconds(100)) }
         precondition(engine.state == .paused && links.pauseReason != nil)
+        precondition(!store.canForget(peer))
         do {
             try await links.begin(engine)
             fatalError("resumed with USB")
@@ -172,6 +206,21 @@ struct ChargeRegression {
         try await links.begin(engine)
         precondition(engine.state == .running)
         _ = engine.stop()
+        try await links.disconnect(phone, engine: engine)
+        precondition(store.canForget(peer))
+        await links.search()
+        precondition(links.available.contains { $0.id == phone.id } && links.active.isEmpty &&
+                     !source.isActive("demo") && engine.selectedDeviceIDs.isEmpty)
+        try Data().write(to: dir.appendingPathComponent("empty"))
+        await links.search()
+        precondition(links.devices.isEmpty && links.active.isEmpty)
+        precondition(links.status.contains("Android · 未找到 ADB") && links.status.contains(HDC.missingToolMessage))
+        await links.close()
+        let empty = PairingSession(helper: helper, store: store, adb: ADB(executable: helper), hdc: HDC(executable: helper))
+        await empty.search()
+        precondition(empty.searched && empty.devices.isEmpty && empty.active.isEmpty && empty.status.isEmpty)
+        await empty.close()
+        print("PASS manual startup, discovery, disconnect suppression and empty device list")
         print("PASS USB attach, start, replug pause, blocked resume and wireless recovery")
     }
 
@@ -214,7 +263,169 @@ struct ChargeRegression {
         print("PASS 24 records, legacy index, lazy open, export, cache rebuild and deletion")
     }
 
+    @MainActor
+    static func cancelExport(_ session: TestSession) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("first.csv")
+        for cancelAt in [0, 1] {
+            var panels = 0, saved = 0, starts = 0
+            var message: String?
+            do {
+                try await CSVExporter.shared.exportDevices(session, destination: { _ in
+                    precondition(message == nil)
+                    defer { panels += 1 }
+                    return panels == cancelAt ? nil : file
+                }, writing: {
+                    message = $0
+                    if message != nil { starts += 1 }
+                }, saved: { index, total, _, url in
+                    precondition(index == 0 && total == 2 && url == file)
+                    saved += 1
+                })
+                preconditionFailure("cancel should stop the batch")
+            } catch CSVExportError.cancelled {}
+            precondition(message == nil && starts == cancelAt && saved == cancelAt)
+            precondition(panels == cancelAt + 1 && FileManager.default.fileExists(atPath: file.path) == (cancelAt == 1))
+        }
+        var savedNames: [String] = []
+        try await CSVExporter.shared.exportDevices(session, destination: {
+            folder.appendingPathComponent($0.fileName)
+        }, writing: { _ in }, saved: { _, _, _, url in savedNames.append(url.lastPathComponent) })
+        precondition(Set(savedNames).count == 2)
+        if session.samples.first?.deviceName == "同款" {
+            precondition(savedNames == ["25℃_同款_90.csv", "25℃_同款_90_2.csv"])
+        }
+        var writes = 0
+        do {
+            try await CSVExporter.shared.exportDevices(session, destination: { _ in file },
+                writing: { _ in }, saved: { _, _, _, _ in writes += 1 })
+            preconditionFailure("duplicate destination accepted")
+        } catch CSVExportError.duplicateDestination { precondition(writes == 1) }
+        let first = try CSVExporter.shared.devicePayload(session, deviceID: "a").get()
+        let contents = try Data(contentsOf: file)
+        precondition(contents == Data(("\u{FEFF}" + CSVExporter.shared.csvText(for: first.session)).utf8))
+        var writing = false
+        do {
+            try await CSVExporter.shared.exportDevices(session, destination: { _ in folder },
+                writing: { writing = $0 != nil }, saved: { _, _, _, _ in preconditionFailure() })
+            preconditionFailure("cannot write a CSV over a directory")
+        } catch { precondition(!writing) }
+        print("PASS CSV cancel, retry, partial progress and failed write cleanup")
+    }
+
+    @MainActor static func resetLifecycle() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = SessionStore(directory: folder)
+        let source = CachedSource(id: "adb")
+        let engine = SamplingEngine(sources: [source], store: store)
+        let selection: Set<String> = ["adb", "adb-online", "offline"]
+        engine.chooseDevices(selection)
+        precondition(engine.resetTarget == nil)
+        var previous: TestSession?
+        source.duringSecondRead = { [weak engine] in
+            guard let engine, let target = engine.resetTarget else { preconditionFailure() }
+            let draft = store.loadDraft()!
+            previous = draft
+            precondition(draft.id == target && draft.samples.count == 3 && engine.staleSampleCount == 1)
+            _ = try! store.save(draft).get()
+            try! engine.resetRecording(target)
+            precondition(engine.state == .running && engine.elapsedSeconds == 0 && engine.samples.isEmpty)
+            precondition(engine.selectedDeviceIDs == selection && engine.devices.count == 2)
+            precondition(engine.staleSampleCount == 0 && engine.recentSamples(for: "adb").isEmpty)
+            precondition(store.loadDraft() == nil && engine.resetTarget != target)
+        }
+        await engine.start()
+        for _ in 0..<100 {
+            if previous != nil && engine.sampleCount > 0 { break }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        engine.pause()
+        let old = previous!
+        let target = engine.resetTarget!
+        // The second read had cached battery data and must not enter the new timeline.
+        precondition(engine.samples.map(\.index) == [0, 1, 2] && engine.staleSampleCount == 1)
+        precondition(engine.recentSamples(for: "adb").first?.batteryLevel == 73)
+        precondition(store.loadDraft()?.id == target)
+        try engine.resetRecording(old.id)
+        precondition(engine.sampleCount == 3)
+        try engine.resetRecording(target)
+        precondition(engine.state == .paused && engine.currentElapsed == 0 && engine.elapsedSeconds == 0)
+        precondition(engine.selectedDeviceIDs == selection && engine.sampleCount == 0 && store.loadDraft() == nil)
+        let resumed = engine.resetTarget!
+        engine.resume()
+        for _ in 0..<50 where engine.sampleCount == 0 { try await Task.sleep(for: .milliseconds(40)) }
+        let finished = engine.stop()!
+        precondition(finished.id == resumed && finished.samples.map(\.index) == [0, 1, 2])
+        precondition(finished.samples.allSatisfy { $0.timestamp >= finished.startedAt })
+        precondition(store.loadDraft()?.samples == finished.samples)
+        try engine.resetRecording(resumed)
+        precondition(engine.resetTarget == nil && engine.samples == finished.samples)
+        let archived = try await store.load(old.id)
+        precondition(archived.samples == old.samples)
+        print("PASS reset running and paused, in-flight read, stale confirmation, drafts, history and device selection")
+    }
+
+    @MainActor static func independentReaders() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let slow = TestDevice(id: "192.168.1.11:5555", state: "device", transport: "Wi-Fi", platform: .android)
+        let fast = TestDevice(id: "192.168.1.12:5555", state: "device", transport: "Wi-Fi", platform: .android)
+        let mate = TestDevice(id: "192.168.1.13:5555", state: "device", transport: "Wi-Fi", platform: .harmonyOS)
+        let adb = WirelessSource("adb"), hdc = WirelessSource("hdc")
+        let block = folder.appendingPathComponent("delay")
+        try await adb.attach(slow) {
+            if FileManager.default.fileExists(atPath: block.path) {
+                try await Task.sleep(for: .seconds(3))
+            }
+            return "level: 62"
+        }
+        try await adb.attach(fast) { "level: 74" }
+        try await hdc.attach(mate) { "capacity: 86" }
+
+        let helper = folder.appendingPathComponent("XPinChargeTestIOS")
+        let script = #"""
+        #!/bin/bash
+        count=0
+        while read -r -n 1 cmd; do
+            count=$((count + 1))
+            if [[ "$2" == delayed && $count == 2 ]]; then sleep 1.4; fi
+            printf 'BatteryCurrentCapacity: 40\nBatteryIsCharging: false\n\0'
+        done
+        """#
+        try script.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let apple = LibimobiledeviceSource(helpers: folder)
+        precondition(apple.activate("delayed") && apple.activate("normal"))
+        defer { apple.shutdown() }
+        let engine = SamplingEngine(sources: [adb, hdc, apple], store: SessionStore(directory: folder))
+        engine.chooseDevices([slow.id, fast.id, mate.id, "delayed", "normal"])
+        try Data().write(to: block)
+        await engine.start()
+        for _ in 0..<75 where engine.recentSamples(for: "normal").count < 3 {
+            try await Task.sleep(for: .milliseconds(35))
+        }
+        for key in [fast.id, mate.id, "normal"] {
+            let readings = engine.recentSamples(for: key)
+            precondition(readings.count >= 3 && readings[0].elapsedSeconds < 0.8)
+            precondition(readings.allSatisfy { !$0.isStale && $0.timestamp == $0.deviceLastUpdate })
+        }
+        precondition(engine.recentSamples(for: slow.id).isEmpty)
+        precondition((engine.recentSamples(for: "delayed").first?.elapsedSeconds ?? 0) >= 1.3)
+        engine.pause()
+        let count = engine.sampleCount
+        try await Task.sleep(for: .milliseconds(120))
+        precondition(engine.sampleCount == count)
+        _ = engine.stop()
+        print("PASS one slow Android and one slow iPhone do not delay other Android, iOS or Harmony readings")
+    }
+
     static func main() async throws {
+        try await independentReaders()
+        try await resetLifecycle()
         try await usbLifecycle()
         for platform in DevicePlatform.allCases {
             let apple = platform == .iPhone
@@ -256,12 +467,13 @@ struct ChargeRegression {
         try await hdc.attach(harmony[1]) { "capacity: 42\nchargingStatus: 1\npluggedType: 2" }
         let hs = await hdc.refresh()
         precondition(hs.devices.first?.batteryLevel == 42 && hs.devices.first?.chargingState == .charging)
-        let wireless = TestDevice(id: "192.168.1.3:5555", state: "device", transport: "Wi-Fi", hardwareSerial: "demo")
+        var wireless = TestDevice(id: "192.168.1.3:5555", state: "device", transport: "Wi-Fi", hardwareSerial: "demo")
+        wireless.transportID = 41
         let paired = ChargeSidebarDevices(available: [usb, wireless], active: [])
         let lost = TestDevice(id: wireless.id, state: "offline", transport: "Wi-Fi", hardwareSerial: "demo")
         precondition(ChargeSidebarDevices(available: [lost, usb], active: []).rows == [usb])
         precondition(ChargeSidebarDevices(available: [lost], active: [], history: [WirelessPeer(wireless)!]).rows.isEmpty)
-        precondition(paired.rows == [wireless] && paired.wired.contains(wireless.physicalID))
+        precondition(paired.rows == [wireless] && wireless.cardName(among: paired.rows) == wireless.name)
         precondition(ChargeSidebarDevices(available: [usb], active: [wireless]).rows.isEmpty)
         precondition(ChargeSidebarDevices(available: [usb], active: []).rows == [usb])
         precondition(ChargeSidebarDevices(available: harmony, active: [wireless]).rows.count == 2)
@@ -272,6 +484,8 @@ struct ChargeRegression {
         precondition(reading.devices.first?.batteryLevel == 73 && reading.devices.first?.chargingState == .charging)
         var rebound = wireless
         rebound.transportID = 42
+        let link = WirelessRecovery(wireless, session: nil, transport: wireless.transportID)
+        precondition(link?.accepts(rebound, session: nil, transport: rebound.transportID) == true)
         try await adb.attach(rebound, replacing: wireless) { "level: 74" }
         let resumed = await adb.refresh()
         precondition(resumed.devices.first?.batteryLevel == 74)
@@ -308,6 +522,15 @@ struct ChargeRegression {
         precondition(charts[0].readings.map(\.sample.batteryLevel) == [23, 24])
         precondition(charts[1].plotted.count == 1 && charts[1].nearest(to: 1)?.batteryLevel == 90)
         try await fullHistory(session)
+        try await cancelExport(session)
+        let twins = ["a", "b"].map { key in
+            BatterySample(id: UUID(), index: 1, timestamp: now, elapsedSeconds: 1,
+                          deviceID: key, deviceName: "同款", batteryLevel: 90,
+                          chargingState: .charging, acPowered: true, deviceLastUpdate: now,
+                          dataAgeSeconds: 0, isStale: false, sourceID: "adb")
+        }
+        try await cancelExport(TestSession(id: UUID(), startedAt: now, endedAt: now,
+            durationSeconds: 1, sourceID: "adb", deviceIDs: ["a", "b"], samples: twins))
         precondition(HistoryEntry(session).deviceNames == "设备 a、设备 b")
         let file = try CSVExporter.shared.devicePayload(session, deviceID: "a").get()
         precondition(HistoryEntry(file.session).deviceNames == "设备 a")
@@ -342,11 +565,13 @@ private final class CachedSource: BatteryDataSource {
     var displayName: String { id }
     private var previous: Date?
     private var tick = 0
+    var duringSecondRead: (@MainActor () -> Void)?
     init(id: String) { self.id = id }
     func isActive(_ key: String) -> Bool { true }
     func deactivate(_ key: String) {}
     func refresh() async -> SourceSnapshot {
         tick += 1
+        if tick == 2 { await duringSecondRead?() }
         let now = Date()
         if tick != 2 { previous = now }
         let devices = [id, id + "-online"].map { key in

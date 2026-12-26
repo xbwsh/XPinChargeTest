@@ -2,7 +2,7 @@ import Foundation
 
 /// Each reader is bound to the transport verified during pairing. Discovery
 /// never changes a running reader or adds phones to the current recording.
-final class WirelessSource: BatteryDataSource {
+final class WirelessSource: DeviceBatterySource {
     let id: String
     let displayName: String
     init(_ id: String) {
@@ -47,24 +47,27 @@ final class WirelessSource: BatteryDataSource {
         }
     }
 
+    func refreshDevice(_ key: String) async -> BatteryDevice? {
+        guard let entry = lock.withLock({ entries[key] }), !Task.isCancelled else { return nil }
+        let result = try? await sample(entry.device, read: entry.read)
+        return lock.withLock {
+            guard !Task.isCancelled, entries[key]?.token == entry.token else { return nil }
+            let value = result ?? entry.last.unavailable
+            entries[key]?.last = value
+            return value
+        }
+    }
+
     func refresh() async -> SourceSnapshot {
-        let snapshot = lock.withLock { Array(entries.values) }
-        var failed = 0
-        await withTaskGroup(of: (Entry, BatteryDevice?).self) { group in
-            for entry in snapshot {
-                group.addTask { (entry, try? await self.sample(entry.device, read: entry.read)) }
-            }
-            for await (entry, result) in group {
-                if result == nil { failed += 1 }
-                lock.withLock {
-                    let key = entry.device.id
-                    if entries[key]?.token == entry.token { entries[key]?.last = result ?? entry.last.unavailable }
-                }
+        let keys = lock.withLock { Array(entries.keys) }
+        await withTaskGroup(of: Void.self) { group in
+            for key in keys {
+                group.addTask { _ = await self.refreshDevice(key) }
             }
         }
         let rows = lock.withLock { entries.values.map(\.last) }
         let status: SourceStatus = rows.isEmpty ? .unavailable("尚未连接，请查找设备") :
-            failed > 0 ? .degraded("有设备无响应，请检查 Wi-Fi 连接") : .ready("已连接 \(rows.count) 台")
+            rows.contains { $0.batteryLevel < 0 } ? .degraded("有设备无响应，请检查 Wi-Fi 连接") : .ready("已连接 \(rows.count) 台")
         return SourceSnapshot(devices: rows, status: status, fetchedAt: Date())
     }
 

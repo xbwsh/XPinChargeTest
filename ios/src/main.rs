@@ -69,7 +69,9 @@ async fn serve(client: &mut LockdownClient) -> Result<()> {
             print_fields(&info, META)?;
             first = false;
         }
-        let value = tokio::time::timeout(Duration::from_millis(950),
+        // A single slow LAN reply can span a sampling tick. The host discards
+        // this channel after two seconds and never reuses its pending reply.
+        let value = tokio::time::timeout(Duration::from_millis(1800),
             client.get_value(None, Some(DOMAIN))).await??;
         print_fields(&value, FIELDS)?;
         let mut out = std::io::stdout().lock();

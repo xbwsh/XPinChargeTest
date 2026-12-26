@@ -2,6 +2,8 @@
 .build/
 build/
 dist/
+/dist
+/dist.noindex/
 xcuserdata/
 *.xcuserstate
 *.pem

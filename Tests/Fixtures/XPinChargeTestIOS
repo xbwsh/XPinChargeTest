@@ -6,8 +6,17 @@ if [[ $1 == -l ]]; then
     if [[ -e plugged ]]; then echo demo; fi
     exit 0
 fi
+if [[ -e empty ]]; then
+    case "$*" in
+        'devices -l') echo 'List of devices attached' ;;
+        'list targets -v') echo '[Empty]' ;;
+        'devices --list-only'*) echo '{"usbComplete":true,"wifiComplete":true,"devices":[]}' ;;
+        *) exit 1 ;;
+    esac
+    exit 0
+fi
 if [[ $1 == devices ]]; then
-    echo '{"usbComplete":true,"wifiComplete":true,"devices":[{"platform":"iPhone","id":"demo","transport":"USB","state":"device"},{"platform":"iPhone","id":"wifi:demo","transport":"Wi-Fi","state":"device"}]}'
+    echo '{"usbComplete":true,"wifiComplete":true,"devices":[{"platform":"iPhone","appleName":"iPhone18promax","modelCode":"iPhone19,7","model":"iPhone19,7 · iOS 27.3","id":"demo","transport":"USB","state":"device"},{"platform":"iPhone","appleName":"iPhone18promax","modelCode":"iPhone19,7","model":"iPhone19,7 · iOS 27.3","id":"wifi:demo","transport":"Wi-Fi","state":"device"}]}'
     exit 0
 fi
 [[ $1 == stream && $2 == demo ]] || exit 1

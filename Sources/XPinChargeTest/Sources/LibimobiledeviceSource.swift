@@ -31,7 +31,7 @@ private final class IOSBatteryChannel {
         guard process.isRunning else { return nil }
         var command: UInt8 = 0x42 // B
         guard Darwin.write(request.fileHandleForWriting.fileDescriptor, &command, 1) == 1 else { return nil }
-        let deadline = ProcessInfo.processInfo.systemUptime + (ready ? 1 : 13)
+        let deadline = ProcessInfo.processInfo.systemUptime + (ready ? 2 : 13)
         var data = Data()
         let fd = response.fileHandleForReading.fileDescriptor
         var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
@@ -57,190 +57,124 @@ private final class IOSBatteryChannel {
 
 
 /// Battery streams always use verified Wi-Fi, via usbmuxd or Bonjour.
-final class LibimobiledeviceSource: BatteryDataSource {
+final class LibimobiledeviceSource: DeviceBatterySource, @unchecked Sendable {
     let id = "libimobiledevice"
     let displayName = "内置驱动（WiFi）"
 
     private let resourceRoot: URL?
-    private let lock = NSRecursiveLock()
-    /// 轻量状态快照：主线程渲染 isActive 时只读此锁，避免等待 refresh 的 I/O 锁
-    private let stateLock = NSLock()
-    private var activeSnapshot: Set<String> = []
-    private var activeKeys: Set<String> = []
-    private var infoCache: [String: (name: String, model: String, type: String, at: Date)] = [:]
-    private var lastKnownDevices: [BatteryDevice] = []
-
+    // Polling a pipe is blocking. Each phone has one serial queue; no I/O is
+    // performed under the registry lock or on the UI / Swift cooperative pool.
+    // After activation, mutable channel state is confined to this reader's queue.
+    private final class Reader: @unchecked Sendable {
+        let queue = DispatchQueue(label: "XPinChargeTest.iPhone", qos: .userInitiated)
+        var channel: IOSBatteryChannel?
+        var last: BatteryDevice?
+        var info: (name: String, model: String, type: String)?
+    }
+    private let lock = NSLock()
+    private var readers: [String: Reader] = [:]
     private var closed = false
-    private var channels: [String: IOSBatteryChannel] = [:]
 
     init(helpers: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers", isDirectory: true)) {
-        self.resourceRoot = helpers
+        resourceRoot = helpers
     }
 
-    // MARK: - 手动连接控制
-
-    func isActive(_ key: String) -> Bool {
-        stateLock.lock(); defer { stateLock.unlock() }
-        return activeSnapshot.contains(key)
-    }
-
-    /// 由持有主锁的调用方在修改 activeKeys 后调用
-    private func syncActiveSnapshotUnlocked() {
-        let snapshot = activeKeys
-        stateLock.lock()
-        activeSnapshot = snapshot
-        stateLock.unlock()
-    }
+    func isActive(_ key: String) -> Bool { lock.withLock { readers[key] != nil } }
 
     func activate(_ key: String) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        channels[key] = nil
-        guard readBattery(key) != nil else { channels[key] = nil; return false }
-        activeKeys.insert(key)
-        syncActiveSnapshotUnlocked()
-        return true
+        guard lock.withLock({ !closed }) else { return false }
+        let reader = Reader()
+        // The new reader is private until its first authenticated response.
+        guard read(key, reader: reader).batteryLevel >= 0 else { return false }
+        return lock.withLock {
+            guard !closed else { return false }
+            readers[key] = reader
+            return true
+        }
     }
 
     func shutdown() {
-        lock.lock(); defer { lock.unlock() }
-        closed = true
-        channels.removeAll()
-        activeKeys.removeAll()
-        lastKnownDevices.removeAll()
-        syncActiveSnapshotUnlocked()
+        lock.withLock {
+            closed = true
+            readers.removeAll()
+        }
     }
 
     func deactivate(_ key: String) {
-        lock.lock(); defer { lock.unlock() }
-        channels[key] = nil
-        activeKeys.remove(key)
-        lastKnownDevices.removeAll { $0.id == key }
-        syncActiveSnapshotUnlocked()
+        _ = lock.withLock { readers.removeValue(forKey: key) }
     }
 
-    // MARK: - 刷新
+    func refreshDevice(_ key: String) async -> BatteryDevice? {
+        guard !Task.isCancelled, let reader = lock.withLock({ readers[key] }) else { return nil }
+        return await withCheckedContinuation { continuation in
+            reader.queue.async {
+                guard self.lock.withLock({ self.readers[key] === reader }) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let value = self.read(key, reader: reader)
+                let active = self.lock.withLock { self.readers[key] === reader }
+                continuation.resume(returning: active ? value : nil)
+            }
+        }
+    }
 
     func refresh() async -> SourceSnapshot {
-        refreshSnapshot()
-    }
-
-    private func refreshSnapshot() -> SourceSnapshot {
-        lock.lock(); defer { lock.unlock() }
-        let now = Date()
-        guard resourceRoot != nil, helperAvailable else {
-            return SourceSnapshot(
-                devices: lastKnownDevices.map(\.unavailable),
-                status: .unavailable("内置组件缺失或不可执行，请检查 App 资源完整性。"),
-                fetchedAt: now
-            )
+        let keys = lock.withLock { readers.keys.sorted() }
+        let devices = await withTaskGroup(of: BatteryDevice?.self) { group in
+            for key in keys { group.addTask { await self.refreshDevice(key) } }
+            var result: [BatteryDevice] = []
+            for await value in group { if let value { result.append(value) } }
+            return result.sorted { $0.id < $1.id }
         }
-
-        let visibleKeys = activeKeys
-        guard !visibleKeys.isEmpty else {
-            return SourceSnapshot(
-                devices: [],
-                status: .unavailable("点击「查找设备」选择无线 iPhone。"),
-                fetchedAt: now
-            )
-        }
-
-        let udids = visibleKeys.sorted()
-        var devices: [BatteryDevice] = []
-        var failedIDs: [String] = []
-        var activeCount = 0
-
-        // 按设备复用独立会话，采样时不再单独枚举网络设备。
-        for udid in udids {
-            activeCount += 1
-
-            if let battery = readBattery(udid) {
-                let meta = cachedInfo(for: udid)
-                let state: ChargingState = battery.charging
-                    ? (battery.level >= 100 ? .full : .charging)
-                    : .discharging
-                devices.append(BatteryDevice(
-                    deviceID: udid,
-                    deviceName: meta?.name ?? lastKnownName(for: udid),
-                    deviceType: meta?.type ?? "iPhone",
-                    deviceModel: meta?.model,
-                    batteryLevel: battery.level,
-                    chargingState: state,
-                    acPowered: battery.charging,
-                    lastUpdate: Date(),
-                    sourceID: id
-                ))
-            } else {
-                failedIDs.append(udid)
-                // 仅保留设备信息和最后一次成功读取的时间
-                if let previous = lastKnownDevices.first(where: { $0.id == udid }) {
-                    devices.append(previous.unavailable)
-                } else {
-                    let cached = cachedInfo(for: udid)
-                    devices.append(BatteryDevice(
-                        deviceID: udid,
-                        deviceName: cached?.name ?? lastKnownName(for: udid),
-                        deviceType: cached?.type ?? "iPhone",
-                        deviceModel: cached?.model,
-                        batteryLevel: -1,
-                        chargingState: .unknown,
-                        acPowered: false,
-                        lastUpdate: nil,
-                        sourceID: id
-                    ))
-                }
-            }
-        }
-
-        lastKnownDevices = devices
-
-        let validCount = activeCount - failedIDs.count
+        let failed = devices.filter { $0.batteryLevel < 0 }.count
         let status: SourceStatus
-        if activeCount == 0 {
-            status = .degraded("发现 \(devices.count) 台 iOS 设备，均未连接；点击设备右侧「连接」开始读取。")
-        } else if failedIDs.count == activeCount {
-            status = .degraded("已连接的 \(activeCount) 台设备暂时无响应，请检查设备 WiFi 或点击「重连」。")
-        } else if !failedIDs.isEmpty {
-            status = .degraded("已读取 \(validCount) 台，\(failedIDs.count) 台暂时无响应。")
+        if !helperAvailable {
+            status = .unavailable("内置组件缺失或不可执行，请检查 App 资源完整性。")
+        } else if devices.isEmpty {
+            status = .unavailable("点击「查找设备」选择无线 iPhone。")
+        } else if failed > 0 {
+            status = .degraded("已读取 \(devices.count - failed) 台，\(failed) 台暂时无响应。")
         } else {
-            status = .ready("已连接 \(activeCount) 台 iOS 设备（WiFi）")
+            status = .ready("已连接 \(devices.count) 台 iOS 设备（WiFi）")
         }
-        return SourceSnapshot(devices: devices, status: status, fetchedAt: now)
+        return SourceSnapshot(devices: devices, status: status, fetchedAt: Date())
     }
 
-    // MARK: - 辅助
-
-    private func lastKnownName(for udid: String) -> String {
-        lastKnownDevices.first { $0.id == udid }?.deviceName
-            ?? cachedInfo(for: udid)?.name
-            ?? "iOS 设备 (\(udid.suffix(4)))"
-    }
-
-    /// 仅为用户选择的设备建立无线电量通道。
-    private func readBattery(_ key: String) -> (level: Int, charging: Bool)? {
-        guard !closed else { return nil }
-        guard let helperURL else { return nil }
-        // One reconnect on failure, including after the helper's idle shutdown.
-        // Limit a failed cold start to one handshake per refresh.
-        let attempts = channels[key] == nil ? 1 : 2
-        for _ in 0..<attempts {
-            if channels[key] == nil {
-                channels[key] = try? IOSBatteryChannel(helper: helperURL, udid: key)
+    private func read(_ key: String, reader: Reader) -> BatteryDevice {
+        let placeholder = reader.last?.unavailable ?? BatteryDevice(
+            deviceID: key, deviceName: "iOS 设备 (\(key.suffix(4)))", deviceType: "iPhone", deviceModel: nil,
+            batteryLevel: -1, chargingState: .unknown, acPowered: false, lastUpdate: nil, sourceID: id)
+        guard let helperURL, helperAvailable else { return placeholder }
+        let attempts = reader.channel == nil ? 1 : 2
+        for attempt in 0..<attempts {
+            // A late failure must never reopen a phone after manual detach.
+            if attempt > 0 && !lock.withLock({ readers[key] === reader }) { break }
+            if reader.channel == nil {
+                reader.channel = try? IOSBatteryChannel(helper: helperURL, udid: key)
             }
-            guard let text = channels[key]?.read(), let battery = Self.parseBattery(text) else {
-                channels[key] = nil
+            guard let text = reader.channel?.read(), let battery = Self.parseBattery(text) else {
+                reader.channel = nil
                 continue
             }
+            let measured = Date()
             if text.contains("ProductType:") {
                 let fields = Self.parseKeyValue(text)
-                let name = fields["DeviceName"] ?? lastKnownName(for: key)
+                let name = fields["DeviceName"] ?? reader.last?.deviceName ?? cachedInfo(for: key)?.name ?? placeholder.deviceName
                 let model = fields["ProductType"] ?? ""
                 let type = fields["DeviceClass"] ?? "iPhone"
-                infoCache[key] = (name, model, type, Date())
+                reader.info = (name, model, type)
                 persistInfo(name: name, model: model, type: type, for: key)
             }
-            return battery
+            let meta = reader.info ?? cachedInfo(for: key)
+            let value = BatteryDevice(deviceID: key, deviceName: meta?.name ?? placeholder.deviceName,
+                deviceType: meta?.type ?? "iPhone", deviceModel: meta?.model, batteryLevel: battery.level,
+                chargingState: battery.charging ? (battery.level >= 100 ? .full : .charging) : .discharging,
+                acPowered: battery.charging, lastUpdate: measured, sourceID: id)
+            reader.last = value
+            return value
         }
-        return nil
+        return placeholder
     }
 
     private func persistInfo(name: String, model: String, type: String, for udid: String) {
@@ -251,7 +185,6 @@ final class LibimobiledeviceSource: BatteryDataSource {
     }
 
     private func cachedInfo(for udid: String) -> (name: String, model: String, type: String)? {
-        if let cached = infoCache[udid] { return (cached.name, cached.model, cached.type) }
         let d = UserDefaults.standard
         let name = d.string(forKey: "iosInfo.name.\(udid)") ?? ""
         let model = d.string(forKey: "iosInfo.model.\(udid)") ?? ""

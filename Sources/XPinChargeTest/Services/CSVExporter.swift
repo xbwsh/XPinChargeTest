@@ -5,10 +5,12 @@ import UniformTypeIdentifiers
 enum CSVExportError: LocalizedError {
     case cancelled
     case noData
+    case duplicateDestination
 
     var errorDescription: String? {
         switch self {
         case .cancelled: return "已取消导出"
+        case .duplicateDestination: return "该文件已用于本批次的其他设备，已停止导出以避免覆盖。请另选文件名。"
         case .noData: return "没有可导出的数据"
         }
     }
@@ -17,7 +19,7 @@ enum CSVExportError: LocalizedError {
 /// 待导出的数据载荷：只包含数据，不触碰 UI，可在任意线程准备
 struct CSVExportPayload {
     let session: TestSession
-    let fileName: String
+    var fileName: String
     let message: String
 }
 
@@ -70,23 +72,43 @@ final class CSVExporter {
         return .success(CSVExportPayload(session: deviceSession, fileName: fileName, message: message))
     }
 
-    /// 在主线程弹出保存面板、在后台线程写文件。
-    /// - 主动激活 App，避免面板被其他窗口遮挡而看起来"卡住"；
-    /// - 写文件放在 detached 任务中，大会话也不会阻塞主线程；
-    /// - 调用方在连续导出多个设备时，应在两次调用之间留出间隔（delayNanoseconds）。
+    /// 取消任一保存面板即结束本批次。只有写入成功的设备才会更新导出记录。
     @MainActor
-    func exportInteractive(_ payload: CSVExportPayload, delayNanoseconds: UInt64 = 0) async -> Result<URL, Error> {
-        if delayNanoseconds > 0 {
-            try? await Task.sleep(nanoseconds: delayNanoseconds)
-        }
-        guard let url = runSavePanel(for: payload) else {
-            return .failure(CSVExportError.cancelled)
-        }
-        do {
+    func exportDevices(_ session: TestSession,
+                       destination: ((CSVExportPayload) -> URL?)? = nil,
+                       writing: (String?) -> Void,
+                       saved: (Int, Int, String, URL) -> Void) async throws {
+        let grouped = await Task.detached(priority: .userInitiated) {
+            Dictionary(grouping: session.samples, by: \.deviceID)
+        }.value
+        let ids = session.deviceIDs.filter { grouped[$0] != nil }
+            + grouped.keys.filter { !session.deviceIDs.contains($0) }.sorted()
+        guard !ids.isEmpty else { throw CSVExportError.noData }
+        let choose = destination ?? runSavePanel
+        var names = Set<String>()
+        var destinations = Set<String>()
+        for (index, id) in ids.enumerated() {
+            var payload = try await Task.detached(priority: .userInitiated) { [self] in
+                try devicePayload(session, deviceID: id, groupedSamples: grouped[id]).get()
+            }.value
+            let stem = (payload.fileName as NSString).deletingPathExtension
+            var suffix = 2
+            while !names.insert(payload.fileName.lowercased()).inserted {
+                payload.fileName = "\(stem)_\(suffix).csv"
+                suffix += 1
+            }
+            // 给前一个保存面板留出关闭动画时间。
+            if index > 0 { try await Task.sleep(nanoseconds: 350_000_000) }
+            try Task.checkCancellation()
+            guard let url = choose(payload) else { throw CSVExportError.cancelled }
+            let path = url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+            guard destinations.insert(path).inserted else { throw CSVExportError.duplicateDestination }
+            names.insert(url.lastPathComponent.lowercased())
+            let name = grouped[id]?.first?.deviceName ?? id
+            writing("正在导出 \(index + 1)/\(ids.count)：\(name)")
+            defer { writing(nil) }
             try await writeAsync(payload, to: url)
-            return .success(url)
-        } catch {
-            return .failure(error)
+            saved(index, ids.count, name, url)
         }
     }
 

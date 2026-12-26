@@ -42,7 +42,7 @@ final class SamplingEngine: ObservableObject {
     private var sessionID = UUID()
     private var draftCursor = 0
     private let sources: [BatteryDataSource]
-    private var samplingTask: Task<Void, Never>?
+    private var samplingTasks: [Task<Void, Never>] = []
     private var displayTimer: Timer?
     private var segmentStart: Date?
     private var accumulated: Double = 0
@@ -63,7 +63,7 @@ final class SamplingEngine: ObservableObject {
     }
 
     deinit {
-        samplingTask?.cancel()
+        samplingTasks.forEach { $0.cancel() }
         displayTimer?.invalidate()
     }
 
@@ -84,7 +84,15 @@ final class SamplingEngine: ObservableObject {
 
     /// 手动选择要监控的设备（连接/移出时调用）
     func chooseDevices(_ ids: Set<String>) {
+        guard selectedDeviceIDs != ids else { return }
         selectedDeviceIDs = ids
+        if state == .running { startSamplingLoop() }
+    }
+
+    private func current(_ row: BatteryDevice, since start: Date, at now: Date) -> BatteryDevice {
+        guard let date = row.lastUpdate, date >= start, date <= now,
+              now.timeIntervalSince(date) <= 10, (0...100).contains(row.batteryLevel) else { return row.unavailable }
+        return row
     }
 
     private func readDevices() async -> [BatteryDevice] {
@@ -97,16 +105,14 @@ final class SamplingEngine: ObservableObject {
         }
         let now = Date()
         // 逐台判断本轮是否读到新值，不能因同平台另一台手机成功而沿用缓存。
-        return rows.map { row in
-            guard let date = row.lastUpdate, date >= start, now.timeIntervalSince(date) <= 10,
-                  (0...100).contains(row.batteryLevel) else { return row.unavailable }
-            return row
-        }
+        return rows.map { current($0, since: start, at: now) }
     }
 
     func refreshOnce() async {
+        guard state != .running else { return }
+        let selection = selectedDeviceIDs
         let rows = await readDevices()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, state != .running, selection == selectedDeviceIDs else { return }
         devices = rows
     }
 
@@ -123,6 +129,22 @@ final class SamplingEngine: ObservableObject {
         state = .running
         startDisplayTimer()
         startSamplingLoop()
+    }
+
+    // Bind confirmation to this test so a stale alert cannot clear a later one.
+    var resetTarget: UUID? {
+        state == .running || state == .paused ? sessionID : nil
+    }
+
+    func resetRecording(_ target: UUID) throws {
+        guard target == resetTarget else { return }
+        try store.discardDraft()
+        sessionID = UUID()
+        clearMeasurements()
+        sessionStart = Date()
+        segmentStart = state == .running ? sessionStart : nil
+        // Keep the current loop and USB pause state. An in-flight read belongs
+        // to the old session and will be discarded when it returns.
     }
 
     func forgetFinishedSession(_ id: UUID) {
@@ -149,8 +171,7 @@ final class SamplingEngine: ObservableObject {
         stopDisplayTimer()
         elapsedSeconds = accumulated
         state = .paused
-        samplingTask?.cancel()
-        samplingTask = nil
+        cancelSampling()
         saveDraftNow()
     }
 
@@ -167,8 +188,7 @@ final class SamplingEngine: ObservableObject {
         guard state == .running || state == .paused else { return nil }
         accumulated = currentElapsed
         segmentStart = nil
-        samplingTask?.cancel()
-        samplingTask = nil
+        cancelSampling()
         stopDisplayTimer()
         elapsedSeconds = accumulated
         state = .finished
@@ -190,8 +210,7 @@ final class SamplingEngine: ObservableObject {
 
     /// 从草稿恢复一次未正常结束的测试（状态置为已结束，可在历史中重导出）
     func restore(_ session: TestSession) {
-        samplingTask?.cancel()
-        samplingTask = nil
+        cancelSampling()
         stopDisplayTimer()
         sessionID = session.id
         samples = session.samples
@@ -250,34 +269,65 @@ final class SamplingEngine: ObservableObject {
         displayTimer = nil
     }
 
+    private func cancelSampling() {
+        samplingTasks.forEach { $0.cancel() }
+        samplingTasks.removeAll()
+    }
+
     private func startSamplingLoop() {
-        samplingTask = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled {
-                let tickStart = Date()
-                await self.performSample()
-                if Task.isCancelled { break }
-                let elapsed = Date().timeIntervalSince(tickStart)
-                let delay = max(0, 1.0 - elapsed)
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        cancelSampling()
+        // Older plug-ins expose only a combined snapshot. All built-in sources
+        // support individually timed reads, including multiple phones per platform.
+        let keys: [String?] = sources.allSatisfy { $0 is DeviceBatterySource }
+            ? selectedDeviceIDs.sorted().map { Optional($0) } : [nil]
+        samplingTasks = keys.map { key in
+            Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    let tick = ContinuousClock.now
+                    guard self != nil else { return }
+                    await self?.performSample(key)
+                    guard !Task.isCancelled else { return }
+                    // Never issue catch-up reads for elapsed seconds.
+                    try? await Task.sleep(until: tick.advanced(by: .seconds(1)), clock: .continuous)
+                }
             }
         }
     }
 
-    private func performSample() async {
+    private func performSample(_ key: String?) async {
         guard state == .running else { return }
-        let allDevices = await readDevices()
-        guard state == .running, !Task.isCancelled else { return }
-        devices = allDevices
+        let readingSession = sessionID
+        let selection = selectedDeviceIDs
+        let rows: [BatteryDevice]
+        if let key {
+            let source = sources.first { $0.isActive(key) } as? DeviceBatterySource
+            let start = Date()
+            let device = await source?.refreshDevice(key)
+            if let device, device.id == key, source?.isActive(key) == true {
+                rows = [current(device, since: start, at: Date())]
+            } else { rows = [] }
+        } else {
+            rows = await readDevices()
+        }
+        guard readingSession == sessionID, state == .running, !Task.isCancelled,
+              selectedDeviceIDs == selection, let segmentStart else { return }
+        if let key {
+            if let index = devices.firstIndex(where: { $0.id == key }) {
+                devices[index] = rows.first ?? devices[index].unavailable
+            } else if let value = rows.first { devices.append(value) }
+        } else { devices = rows }
+        let targets = key.map { Set([$0]) } ?? selection
         let now = Date()
-        let elapsed = currentElapsed
+        let elapsed = accumulated + now.timeIntervalSince(segmentStart)
         var newSamples: [BatterySample] = []
 
-        for device in allDevices where selectedDeviceIDs.contains(device.id) {
+        for device in rows where targets.contains(device.id) {
             let age = device.lastUpdate.map { now.timeIntervalSince($0) }
             let stale = device.batteryLevel < 0
+            let timestamp = stale ? now : (device.lastUpdate ?? now)
             newSamples.append(BatterySample(
-                id: UUID(), index: sampleIndex, timestamp: now, elapsedSeconds: elapsed,
+                id: UUID(), index: sampleIndex, timestamp: timestamp,
+                elapsedSeconds: accumulated + timestamp.timeIntervalSince(segmentStart),
                 deviceID: device.id, deviceName: device.deviceName,
                 batteryLevel: device.batteryLevel, chargingState: device.chargingState,
                 acPowered: device.acPowered, deviceLastUpdate: device.lastUpdate,
@@ -287,8 +337,8 @@ final class SamplingEngine: ObservableObject {
         }
 
         // 已选中但本次未出现的设备：写入明确标记的无效记录，保持每秒节拍
-        let present = Set(allDevices.map(\.id))
-        for id in selectedDeviceIDs where !present.contains(id) {
+        let present = Set(rows.map(\.id))
+        for id in targets where !present.contains(id) {
             let knownName = recentByDevice[id]?.last?.deviceName ?? id
             newSamples.append(BatterySample(
                 id: UUID(), index: sampleIndex, timestamp: now, elapsedSeconds: elapsed,

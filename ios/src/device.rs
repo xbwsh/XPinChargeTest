@@ -68,8 +68,16 @@ impl Phone {
         if !model.starts_with("iPhone") && !model.starts_with("iPad") {
             return Ok(None);
         }
+        // The device's own name is optional. A slow name lookup must not
+        // turn a verified phone into a failed discovery.
+        let name = timeout(Duration::from_millis(250),
+            self.lockdown.get_value(Some("DeviceName"), None))
+            .await.ok().and_then(Result::ok).and_then(|value| value.into_string())
+            .map(|s| s.replace(['\r', '\n', '\0'], " ").trim().to_owned())
+            .filter(|s| !s.is_empty());
         Ok(Some(
             json!({"id":id,"state":"device","model":format!("{model} · iOS {}",self.version),
+            "appleName":name,"modelCode":model,
             "transport":if id.starts_with("wifi:"){"Wi-Fi"}else{"USB"},"platform":"iPhone"}),
         ))
     }
@@ -202,6 +210,8 @@ pub async fn open(target: &str) -> Result<Phone> {
 
 #[derive(Default)]
 struct Options {
+    listing: bool,
+    inspect: BTreeSet<String>,
     known: BTreeSet<String>,
     excluded: BTreeSet<String>,
 }
@@ -210,7 +220,15 @@ impl Options {
         let mut opts = Self::default();
         let mut it = args.iter().copied();
         while let Some(arg) = it.next() {
-            if arg == "--exclude" {
+            if arg == "--list-only" {
+                opts.listing = true;
+            } else if arg == "--inspect" {
+                let id = it.next().context("缺少设备标识")?;
+                opts.inspect.insert(id.to_owned());
+                if let Some(serial) = id.strip_prefix("wifi:") {
+                    opts.known.insert(serial.to_owned());
+                }
+            } else if arg == "--exclude" {
                 opts.excluded
                     .insert(it.next().context("缺少排除的设备标识")?.to_string());
             } else {
@@ -320,9 +338,17 @@ pub async fn devices(args: &[&str]) -> Result<Value> {
             let Some(id) = key(&d) else {
                 continue;
             };
-            opts.known.insert(d.udid.clone());
             if opts.excluded.contains(&id) {
                 continue;
+            }
+            if opts.listing && !opts.inspect.contains(&id) {
+                let transport = if id.starts_with("wifi:") { "Wi-Fi" } else { "USB" };
+                scan.found.insert(id.clone(), json!({"id":id, "state":"device",
+                    "model":"iPhone", "platform":"iPhone", "transport":transport}));
+                continue;
+            }
+            if !opts.listing {
+                opts.known.insert(d.udid.clone());
             }
             jobs.spawn(async move {
                 let result = timeout(Duration::from_millis(2300), inspect(d, &id))
@@ -358,6 +384,16 @@ pub async fn devices(args: &[&str]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn listing_only_probes_explicit_wireless_targets() {
+        let list = Options::parse(&["--list-only"]).unwrap();
+        assert!(list.listing && list.inspect.is_empty() && list.known.is_empty());
+        let selected = Options::parse(&["--list-only", "--inspect", "A", "--inspect", "wifi:B"]).unwrap();
+        assert_eq!(selected.known, BTreeSet::from(["B".to_string()]));
+        assert!(!selected.inspect.contains("wifi:A"));
+        assert!(Options::parse(&["--inspect"]).is_err());
+    }
+
     #[test]
     fn exclusions_are_transport_specific() {
         let opt = Options::parse(&[

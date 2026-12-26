@@ -30,10 +30,11 @@ struct BatteryCurve: Identifiable {
         for row in rows {
             // 旧版本可能在断线时重复使用同一个设备时间戳。
             guard row.hasValidLevel, row.deviceLastUpdate == nil || row.deviceLastUpdate != previousUpdate else {
-                segment += 1
+                if points.last?.segment == segment { segment += 1 }
                 continue
             }
-            if let last = points.last, row.elapsedSeconds - last.sample.elapsedSeconds > 5 {
+            if let last = points.last, last.segment == segment,
+               row.elapsedSeconds - last.sample.elapsedSeconds > 1.5 {
                 segment += 1
             }
             previousUpdate = row.deviceLastUpdate

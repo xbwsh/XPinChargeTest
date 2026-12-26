@@ -14,6 +14,11 @@ if [[ "$(plutil -extract XPinBuildChannel raw "$app/Contents/Info.plist")" != re
     echo "开发版不能发布，请先用 ./scripts/build-app.sh 构建正式版" >&2
     exit 1
 fi
+core_version=$(plutil -extract Version raw "$app/Contents/Resources/XPinCoreVersion.plist")
+if [[ "$core_version" != "v$(cat ../XPinCore/VERSION)" ]]; then
+    echo "应用使用的核心版本为 $core_version，请使用对应正式版本的 XPinCore 重新构建。" >&2
+    exit 1
+fi
 arch=$(uname -m)
 codesign --verify --strict "$app"
 /usr/bin/lipo "$app/Contents/MacOS/XPinChargeTest" -verify_arch "$arch"
@@ -76,9 +81,8 @@ Apple 说明：https://support.apple.com/zh-cn/102445
 
 充电测试
 1. 点击「查找设备」。Android 和鸿蒙需开启 USB 调试并授权。iPhone 和 iPad 请先在 Finder 中信任设备并启用 Wi-Fi 同步。
-   已信任且启用 Wi-Fi 同步的 iPhone / iPad 也可直接点击「查找设备」，选中设备后点击「连接」。
    「手动连接」支持 Android 配对码、Android 和鸿蒙连接地址。
-2. 点击「转无线」切换至 Wi-Fi 并验证成功后，拔掉连接 Mac 的数据线，接入待测充电器。
+2. 已有 Wi-Fi 通道的设备点击「无线连接」，USB 设备点击「转无线」。验证成功后，拔掉连接 Mac 的数据线，接入待测充电器。
 3. 开始测试，结束后逐台导出 CSV。历史记录保存在本机。
 
 更新

@@ -8,7 +8,7 @@ struct IOSLive {
         let count = Int(CommandLine.arguments[2]) ?? 30
         let engine = SamplingEngine(sources: [source])
         let links = PairingSession(helper: source.helperURL!)
-        await links.search(manual: true)
+        await links.search()
         print("discovery:",links.devices.map { $0.platform.rawValue + "/" + ($0.transport ?? "") },links.status)
         let phones = links.available.filter { $0.platform == .iPhone && $0.isWireless }
         precondition(engine.selectedDeviceIDs.isEmpty)
@@ -52,7 +52,7 @@ struct IOSLive {
         print("PASS fresh battery after 17 seconds idle")
         try await links.disconnect(target, engine: engine)
         precondition(engine.selectedDeviceIDs.isEmpty && links.available.allSatisfy { $0.rowID != target.rowID })
-        await links.search(manual: true)
+        await links.search()
         precondition(links.available.contains { $0.rowID == target.rowID })
         try await links.attach(target, engine: engine)
         precondition(engine.devices.first?.lastUpdate != nil)

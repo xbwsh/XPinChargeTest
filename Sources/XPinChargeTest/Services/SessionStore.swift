@@ -214,10 +214,19 @@ final class SessionStore {
     }
 
     func clearDraft() {
-        drafts.sync {
+        do { try discardDraft() }
+        catch { NSLog("草稿清理失败 %@", error.localizedDescription) }
+    }
+
+    func discardDraft() throws {
+        // Drain queued batches before removing the previous recording.
+        try drafts.sync {
+            for url in [draftURL, journalURL] {
+                do { try FileManager.default.removeItem(at: url) }
+                catch CocoaError.fileNoSuchFile { continue }
+            }
             writingID = nil
             pending.removeAll()
-            for url in [draftURL, journalURL] { try? FileManager.default.removeItem(at: url) }
         }
     }
 }

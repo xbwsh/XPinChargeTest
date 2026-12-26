@@ -63,7 +63,7 @@ actor HDC {
     }
 
     nonisolated private func run(_ args: [String], timeout: Double = 5) async throws -> String {
-        let command = bundled && args.first != "list" && args.first != "-p" ? ["-p"] + args : args
+        let command = bundled && args.first != "-p" ? ["-p"] + args : args
         let output = try await Subprocess.run(executable, command, timeout: timeout)
             .replacingOccurrences(of: "\r", with: "")
         let first = output.prefix(100).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -112,21 +112,24 @@ actor HDC {
     func targets(discovery: DebugDiscovery = .explicit) async throws -> [TestDevice] {
         var args = ["list", "targets", "-v"]
         if managed {
-            guard let command = try await discovery.hdcListArguments(bundled: bundled) else { return [] }
+            guard let command = try await discovery.hdcListArguments(executable: executable, bundled: bundled) else { return [] }
             args = command
         }
         guard !closed || discovery == .existingOnly else { throw CancellationError() }
         return try Self.targets(await run(args))
     }
 
-    nonisolated private func describe(_ target: TestDevice) async throws -> TestDevice {
+    nonisolated private func describe(_ target: TestDevice, nameOnly: Bool = false) async throws -> TestDevice {
+        // Explicit discovery reads the label and identity on an already
+        // authorized transport. Manual connection verifies identity again.
+        let keys = "const.product.name const.product.model"
         let command = """
-            for k in const.product.name const.product.model; do
+            for k in \(keys); do
                 echo "$k=$(param get $k)"
             done
-            bm get -u
+            \(nameOnly ? "" : "bm get -u")
             """
-        let output = try await shell(target.id, command)
+        let output = try await shell(target.id, command, timeout: nameOnly ? 2 : 5)
         var fields: [String: String] = [:]
         for line in output.split(whereSeparator: \.isNewline) {
             let pair = line.split(separator: "=", maxSplits: 1)
@@ -137,7 +140,7 @@ actor HDC {
             }
         }
         var device = target
-        device.hardwareSerial = Self.identity(from: output)
+        if !nameOnly { device.hardwareSerial = Self.identity(from: output) }
         device.modelCode = fields["const.product.model"]
         device.model = fields["const.product.name"] ?? device.modelCode
         return device
@@ -195,21 +198,23 @@ actor HDC {
             guard attempt == 0 else { break }
             let current = try await targets().first { $0.id == address }
             if current?.state == "unauthorized" { throw CommandError.failed("请在鸿蒙手机上允许无线调试。") }
-            if current == nil || current?.state == "offline" {
-                _ = try await perform { try await self.open(address, expected: expected) }
-            } else {
-                try await Task.sleep(for: .milliseconds(350))
-            }
+            // A read may be an idle refresh. Only a running session may redial.
+            guard current?.state == "device" else { throw CommandError.failed("鸿蒙无线连接已离线。") }
+            try await Task.sleep(for: .milliseconds(350))
         }
         throw CommandError.failed("鸿蒙设备未返回有效的身份和电量，请检查无线调试连接。")
     }
 
-    func devices(excluding skipped: Set<String> = [], discovery: DebugDiscovery = .explicit) async throws -> [TestDevice] {
+    func devices(excluding skipped: Set<String> = [], discovery: DebugDiscovery = .explicit,
+                 inspect: Set<String>? = nil, includeNames: Bool = false) async throws -> [TestDevice] {
         let list = try await targets(discovery: discovery).filter { !skipped.contains($0.id) }
         var result = list
         await withTaskGroup(of: (Int, TestDevice).self) { group in
-            for (index, device) in list.enumerated() where device.state == "device" {
+            for (index, device) in list.enumerated() where device.state == "device" && (includeNames || (inspect?.contains(device.id) ?? true)) {
                 group.addTask {
+                    if let inspect, !inspect.contains(device.id) {
+                        return (index, (try? await self.describe(device, nameOnly: true)) ?? device)
+                    }
                     var row = (try? await self.describe(device)) ?? device
                     if row.hardwareSerial == nil {
                         row.hardwareSerial = try? await self.verifiedIdentity(device.id)
@@ -326,9 +331,9 @@ actor HDC {
         }
     }
 
-    func connect(_ input: String) async throws {
+    func connect(_ input: String, expected: String? = nil) async throws {
         let key = try Self.address(input)
-        _ = try await perform { try await self.open(key) }
+        _ = try await perform { try await self.open(key, expected: expected) }
     }
 
     private func perform(_ operation: @escaping @Sendable () async throws -> String) async throws -> String {
@@ -354,7 +359,7 @@ actor HDC {
         }
         guard !closed else { throw CancellationError() }
         owned.removeValue(forKey: key)
-        let reply = try await Subprocess.run(executable, ["tconn", key], timeout: 8)
+        let reply = try await Subprocess.run(executable, (bundled ? ["-p"] : []) + ["tconn", key], timeout: 8)
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard reply.hasPrefix("connect ok") else {
             if reply.contains("auth") || reply.contains("permission") || reply.contains("授权") {
@@ -373,6 +378,8 @@ actor HDC {
         owned[key] = identity
         return key
     }
+
+    func owns(_ key: String, identity: String) -> Bool { owned[key] == identity }
 
     func disconnect(_ device: TestDevice) async throws {
         guard device.platform == .harmonyOS, device.isWireless, device.hdcOwned == true,

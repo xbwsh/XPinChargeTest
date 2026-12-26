@@ -1,6 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ ! -f ../XPinCore/build-output.sh || ! -f ../XPinCore/Sources/XPinCore/DebugHostLauncher.swift ]]; then
+    echo "需要同级 XPinCore 新版源码（含 build-output.sh 和 DebugHostLauncher.swift），v0.0.6 不兼容。" >&2
+    exit 1
+fi
 source scripts/env.sh
 [[ $(uname -m) == arm64 ]] || { echo "需要 Apple Silicon Mac"; exit 1; }
 case "${1:-}" in
@@ -8,11 +12,20 @@ case "${1:-}" in
     "") flags=(-O); channel=release ;;
     *) echo "用法：$0 [--dev|--sync-dev]" >&2; exit 1 ;;
 esac
-mkdir -p dist .build/module-cache
+mkdir -p .build/module-cache
+source ../XPinCore/build-output.sh
+xpin_prepare_dist
 work=$(mktemp -d "$PWD/dist/.xpin-build.XXXXXXXX")
 app="$work/XPinChargeTest.app"
 dest=dist/XPinChargeTest.app
 cleanup() {
+    # The staged app is moved last. If it is still here, roll back the symbols too.
+    if [[ -d "$app" && -f "$work/publishing" && ! -e "$work/XPinChargeTest.app.dSYM" && -d "$dest.dSYM" ]]; then
+        mv "$dest.dSYM" "$work/XPinChargeTest.app.dSYM" || return 1
+    fi
+    if [[ -d "$work/previous.dSYM" && ! -e "$dest.dSYM" ]]; then
+        mv "$work/previous.dSYM" "$dest.dSYM" || return 1
+    fi
     if [[ -d "$work/previous.app" && ! -e "$dest" ]]; then
         mv "$work/previous.app" "$dest" || return 1
     fi
@@ -38,10 +51,16 @@ if [[ "${1:-}" == --sync-dev ]]; then
     xcrun swift "$core_dir/install-dev.swift" "$app"
     exit 0
 fi
+uuid=$(xcrun dwarfdump --uuid "$app/Contents/MacOS/XPinChargeTest" | awk '/^UUID:/ {print $2}')
+symbol_uuid=$(xcrun dwarfdump --uuid "$work/XPinChargeTest.app.dSYM" | awk '/^UUID:/ {print $2}')
+[[ -n "$uuid" && "$uuid" == "$symbol_uuid" ]] || { echo "应用与 dSYM UUID 不匹配" >&2; exit 1; }
+touch "$work/publishing"
 if [[ -d "$dest" ]]; then mv "$dest" "$work/previous.app"; fi
-mv "$app" "$dest"
 if [[ -d "$dest.dSYM" ]]; then mv "$dest.dSYM" "$work/previous.dSYM"; fi
 mv "$work/XPinChargeTest.app.dSYM" "$dest.dSYM"
+mv "$app" "$dest"
+xpin_check_registration "${dest##*/}" "$work/registry" \
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 if [[ "$channel" == development ]]; then
     xcrun swift "$core_dir/install-dev.swift" "$dest"
 fi
