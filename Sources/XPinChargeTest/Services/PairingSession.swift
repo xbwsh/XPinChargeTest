@@ -1,6 +1,7 @@
 import XPinCore
 import Foundation
 import Combine
+import CryptoKit
 
 private extension WirelessPeer {
     var device: TestDevice {
@@ -17,7 +18,15 @@ extension TestDevice: DeviceCardDevice, ListedTransport {
         case .iPhone: return "libimobiledevice"
         }
     }
-    var key: String { platform == .iPhone && id.hasPrefix("wifi:") ? String(id.dropFirst(5)) : id }
+    // Keep the reader, power meter and timeline bound to a phone, not to
+    // the current HDC endpoint. Do not export the raw hardware identifier.
+    var key: String {
+        if platform == .harmonyOS, let hardwareSerial {
+            let hashed = SHA256.hash(data: Data(hardwareSerial.utf8))
+            return "hdc-" + hashed.map { String(format: "%02x", $0) }.joined()
+        }
+        return platform == .iPhone && id.hasPrefix("wifi:") ? String(id.dropFirst(5)) : id
+    }
     var rowID: String { sourceID + ":" + id }
     var owned: Bool { adbSessionID != nil || hdcOwned == true }
 }
@@ -84,6 +93,19 @@ final class PairingSession: ObservableObject {
         localLinks.candidates(history, excluding: Array(active.values))
     }
 
+    func canRetry(_ key: String) -> Bool {
+        guard let old = active[key] else { return false }
+        if !missingLinks.contains(old) { return true }
+        guard old.platform == .harmonyOS, let peer = WirelessPeer(old) else { return false }
+        // The selected row still refers to the old transport. A different
+        // verified route should offer manual recovery even while it is missing.
+        if listedPeers.contains(peer.id) { return true }
+        return devices.contains { row in
+            row.id != old.id && WirelessPeer(row)?.id == peer.id &&
+                !hidden.contains(row.rowID) && !missingLinks.contains(row)
+        }
+    }
+
     var sidebarPending: [TestDevice] {
         let peers = sharedCandidates
         let rows = available.filter { row in
@@ -115,7 +137,9 @@ final class PairingSession: ObservableObject {
                 availability[id] = nil
             }
             let selected = Array(active.values)
-            let watched = selected + available.filter { $0.isWireless && $0.state == "device" }
+            let watched = selected + devices.filter {
+                $0.isWireless && $0.state == "device" && !hidden.contains($0.rowID) && !selected.contains($0)
+            }
             await watch.pollSnapshot(watched, history: history) { platform in
                 switch platform {
                 case .android: return .init(try await adb?.listedTransports() ?? [])
@@ -228,6 +252,7 @@ final class PairingSession: ObservableObject {
         revision += 1
         let current = revision
         let started = Date()
+        let baseline = history
         scanning = true
         if !searched { searched = true }
         defer { scanning = false }
@@ -265,6 +290,12 @@ final class PairingSession: ObservableObject {
             }
         }
         guard revision == current, !Task.isCancelled else { return }
+        if platform == nil {
+            do {
+                let updated = try store.refreshHarmony(from: rows, baseline: baseline)
+                applyHistory(updated)
+            } catch { issues.append("鸿蒙无线地址同步失败 · " + error.localizedDescription) }
+        }
         lastDiscovery = rows
         incompletePlatforms = incomplete
         if let platform {
@@ -292,11 +323,27 @@ final class PairingSession: ObservableObject {
     func refreshHistory(adding: [WirelessPeer] = [], forgetting: Set<String> = []) {
         do {
             let rows = try store.update(adding: adding, forgetting: forgetting)
-            if rows != history { history = rows }
+            applyHistory(rows)
             removeForgottenRows()
         } catch {
             status = (forgetting.isEmpty ? "无法同步历史设备 · " : "无法忘记设备 · ") + error.localizedDescription
         }
+    }
+
+    private func applyHistory(_ rows: [WirelessPeer]) {
+        guard rows != history else { return }
+        for peer in rows where peer.platform == .harmonyOS &&
+            history.contains(where: { $0.id == peer.id && $0.address != peer.address }) {
+            availability[peer.id] = nil
+            checks[peer.id] = nil
+            listedPeers.remove(peer.id)
+        }
+        history = rows
+    }
+
+    private func latestHarmony(_ peer: WirelessPeer) -> WirelessPeer {
+        refreshHistory()
+        return history.first { $0.id == peer.id && !$0.address.isEmpty } ?? peer
     }
 
     func availabilityFor(_ peer: WirelessPeer) -> LinkAvailability {
@@ -356,8 +403,8 @@ final class PairingSession: ObservableObject {
             target = try await adb.resolveWireless(serial: peer.serial, usb: usb, stored: peer.address)
         case .harmonyOS:
             guard let hdc else { throw CommandError.failed(HDC.missingToolMessage) }
-            let key = try await hdc.reconnect(peer, known: devices)
-            target = try await hdc.devices(inspect: [key]).first { $0.id == key }
+            let key = try await hdc.reconnect(latestHarmony(peer), known: devices)
+            target = try await hdc.devices(only: key).first { $0.id == key }
         case .iPhone:
             let skip = Set(active.values.filter { $0.platform == .iPhone }.map(\.id))
             let scan = try await AppleScan.find(helper, inspect: ["wifi:" + peer.serial], skipping: skip)
@@ -471,14 +518,9 @@ final class PairingSession: ObservableObject {
             misses[key] = count
             recoveringKey = key
             defer { recoveringKey = nil }
-            if device.platform == .harmonyOS, device.isWireless,
-               let serial = device.hardwareSerial, let hdc, [1, 3, 5].contains(count) {
-                do {
-                    try await hdc.connect(device.id, expected: serial)
-                    let owned = await hdc.owns(device.id, identity: serial)
-                    guard token == revision, active[key] == device, !shuttingDown else { continue }
-                    if device.hdcOwned != owned { active[key]?.hdcOwned = owned }
-                } catch { continue }
+            if device.platform == .harmonyOS {
+                guard [1, 3, 5].contains(count) || (count > 5 && count.isMultiple(of: 5)) else { continue }
+                try? await restoreHarmony(device, engine: engine, revision: token, automatic: true)
                 continue
             }
             guard let adb, let source = engine.source(for: "adb") as? WirelessSource,
@@ -594,7 +636,9 @@ final class PairingSession: ObservableObject {
             }
         case .harmonyOS:
             guard let hdc else { throw CommandError.failed(HDC.missingToolMessage) }
-            address = try await hdc.enableWireless(from: device, allowPortRestart: confirmed)
+            refreshHistory()
+            let saved = history.first { $0.platform == .harmonyOS && $0.serial == device.hardwareSerial }
+            address = try await hdc.enableWireless(from: device, saved: saved, allowPortRestart: confirmed)
         }
         await scan(platform: device.platform, address: address)
         guard let target = devices.first(where: { $0.platform == device.platform && $0.id == address && $0.isWireless && $0.state == "device" }),
@@ -650,9 +694,7 @@ final class PairingSession: ObservableObject {
             if let verified = d.hardwareSerial { serial = verified }
             else { serial = try await hdc.verifiedIdentity(d.id) }
             held = try DeviceLease.reading("hdc:" + serial, endpoint: ADB.hostPart(d.id))
-            try await wireless.attach(d) {
-                try await hdc.battery(d.id, expected: serial)
-            }
+            try await wireless.attachHarmony(d, client: hdc, expected: serial)
         } else { throw CommandError.failed("缺少设备工具。") }
         if let peer = WirelessPeer(d) {
             detachedRows[peer.id] = nil
@@ -669,19 +711,64 @@ final class PairingSession: ObservableObject {
         leases[d.key] = held
         misses[d.key] = nil
         active[d.key] = d
+        _ = connections.arrivals(Array(active.values))
         updatePresence(engine.state == .running)
         engine.chooseDevices(engine.selectedDeviceIDs.union([d.key]))
         await engine.refreshOnce()
+    }
+
+    private func restoreHarmony(_ old: TestDevice, engine: SamplingEngine, revision token: Int,
+                                automatic: Bool) async throws {
+        guard let peer = WirelessPeer(old), let hdc,
+              let source = engine.source(for: "hdc") as? WirelessSource else {
+            throw CommandError.failed("请先核实鸿蒙设备的无线连接。")
+        }
+        let key = old.key
+        let session = engine.resetTarget
+        func current() -> Bool {
+            !Task.isCancelled && !shuttingDown && revision == token && active[key] == old &&
+                (!automatic || (engine.state == .running && engine.resetTarget == session && !busy))
+        }
+        guard current() else { throw CancellationError() }
+        let address = try await hdc.reconnect(latestHarmony(peer), known: devices)
+        guard current() else { throw CancellationError() }
+        guard let result = try await hdc.devices(only: address).first,
+              result.isWireless, result.state == "device", result.hardwareSerial == peer.serial,
+              result.key == key else { throw CommandError.failed("无法确认原手机，已保留原连接。") }
+        let target = result.withSavedName(in: history)
+        try await checkUSB([target])
+        guard current() else { throw CancellationError() }
+        let held = try DeviceLease.reading(target.physicalID, endpoint: ADB.hostPart(target.id))
+        try await source.attachHarmony(target, client: hdc, expected: peer.serial, replacing: old, ifCurrent: current)
+        // Swap only the reader. Keep the selected keys, per-device clock,
+        // meter binding, edit ranges, session and original deletion lease.
+        leases[key] = held
+        active[key] = target
+        misses[key] = nil
+        devices.removeAll { $0.platform == .harmonyOS && ($0.samePhone(as: target) || $0.id == address) }
+        devices.append(target)
+        hidden.remove(target.rowID)
+        missingLinks.remove(old)
+        checkingLinks.remove(old)
+        _ = connections.arrivals(Array(active.values))
+        if let updated = WirelessPeer(target) {
+            refreshHistory(adding: [updated])
+            availability[updated.id] = .reachable
+        }
+        if automatic { engine.restartHarmonyReader(key) }
+        else { await engine.refreshOnce() }
     }
 
     func reconnect(_ key: String, engine: SamplingEngine) async throws {
         guard let old = active[key], !busy, !scanning else { throw CommandError.failed("请在查找完成后重试。") }
         if old.platform == .iPhone { return try await attach(old, engine: engine) }
         let target: TestDevice
-        // Keep a recording bound to its original key even after an address change.
-        if old.platform == .harmonyOS, let peer = WirelessPeer(old) {
-            target = try await reconnect(peer)
-            guard target.key == key else { throw CommandError.failed("设备地址已更改，请结束原测试后重新连接。") }
+        if old.platform == .harmonyOS {
+            revision += 1
+            busy = true
+            defer { busy = false }
+            try await restoreHarmony(old, engine: engine, revision: revision, automatic: false)
+            return
         } else if old.platform == .android && old.adbSessionID != nil && old.id.contains(":") {
             target = try await manual(platform: .android, address: old.id, code: nil)
         } else if let current = devices.first(where: { $0.rowID == old.rowID && $0.state == "device" }) {

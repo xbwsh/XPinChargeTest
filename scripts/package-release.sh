@@ -25,6 +25,11 @@ codesign --verify --strict "$app"
 resources="$app/Contents/Resources"
 /usr/bin/lipo "$resources/hdc" -verify_arch "$arch"
 /usr/bin/lipo "$resources/libusb-1.0.0.dylib" -verify_arch "$arch"
+meter="$app/Contents/Helpers/XPinChargeTestPowerZ"
+[[ -x "$meter" && ! -L "$meter" ]] || { echo "缺少可执行的 POWER-Z 采集助手" >&2; exit 1; }
+/usr/bin/lipo "$meter" -verify_arch "$arch"
+codesign --verify --strict "$meter"
+otool -L "$meter" | grep -Fq '@loader_path/../Resources/libusb-1.0.0.dylib'
 test -s "$resources/HDC-Licenses/NOTICE.txt"
 cmp LICENSE-XPinPerfTest.txt "$resources/LICENSE.txt"
 env -i PATH=/usr/bin:/bin "$resources/hdc" -v
@@ -83,7 +88,8 @@ Apple 说明：https://support.apple.com/zh-cn/102445
 1. 点击「查找设备」。Android 和鸿蒙需开启 USB 调试并授权。iPhone 和 iPad 请先在 Finder 中信任设备并启用 Wi-Fi 同步。
    「手动连接」支持 Android 配对码、Android 和鸿蒙连接地址。
 2. 已有 Wi-Fi 通道的设备点击「无线连接」，USB 设备点击「转无线」。验证成功后，拔掉连接 Mac 的数据线，接入待测充电器。
-3. 开始测试，结束后逐台导出 CSV。历史记录保存在本机。
+3. 如需测量 USB 输入功率，将 POWER-Z KM003C 串在充电器与手机之间，表的数据口接 Mac。在设备卡片中绑定对应的表。重新插拔后需再次绑定。
+4. 开始测试，结束后逐台导出 CSV。默认每秒尝试采集一次，缺测不补值。带表的 CSV 将电量与功率按实测时间分行保存，取消勾选明细可导出原有两列电量格式。历史记录保存在本机。
 
 更新
 可在侧栏检查更新，或选择与 .zip.sig 放在同一目录的新版 ZIP。更新前请结束测试并完成导出。

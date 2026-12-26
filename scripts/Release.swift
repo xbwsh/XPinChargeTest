@@ -47,6 +47,16 @@ struct Release {
         check = validate
     }
 
+    static func requirePowerZ(in app: URL) throws -> URL {
+        let helper = app.appendingPathComponent("Contents/Helpers/XPinChargeTestPowerZ")
+        guard let info = try? helper.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              info.isRegularFile == true, info.isSymbolicLink == false,
+              FileManager.default.isExecutableFile(atPath: helper.path) else {
+            throw ReleaseError("缺少可执行的 POWER-Z 采集助手")
+        }
+        return helper
+    }
+
     func files(in dist: URL) throws -> [URL] {
         let base = "XPinChargeTest-\(version)-\(arch)"
         let files = [".dmg", ".zip.sha256", ".zip.sig", ".zip"].map { dist.appendingPathComponent(base + $0) }
@@ -88,13 +98,17 @@ struct Release {
         let plist = try Data(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
         guard let info = try PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any],
             info["CFBundleShortVersionString"] as? String == version,
+            info["XPinBuildChannel"] as? String == "release",
             info["CFBundleIdentifier"] as? String == "com.xpin.chargetest",
             info["CFBundleName"] as? String == "XPinChargeTest",
             info["CFBundleExecutable"] as? String == "XPinChargeTest"
         else {
-            throw ReleaseError("更新包内的应用版本、名称或标识不符")
+            throw ReleaseError("更新包内的应用渠道、版本、名称或标识不符")
         }
         try run("/usr/bin/codesign", ["--verify", "--strict", "--deep", app.path])
+        let meter = try Self.requirePowerZ(in: app)
+        try run("/usr/bin/lipo", [meter.path, "-verify_arch", arch])
+        try run("/usr/bin/codesign", ["--verify", "--strict", meter.path])
         for path in [
             "MacOS/XPinChargeTest", "Helpers/XPinChargeTestUpdate", "Helpers/XPinChargeTestIOS",
             "Resources/adb", "Resources/hdc", "Resources/libusb-1.0.0.dylib"
@@ -111,7 +125,11 @@ struct Release {
         do {
             let imageApp = mount.appendingPathComponent("XPinChargeTest.app")
             try run("/usr/bin/codesign", ["--verify", "--strict", "--deep", imageApp.path])
+            _ = try Self.requirePowerZ(in: imageApp)
             try run("/usr/bin/diff", ["-qr", app.path, imageApp.path])
+            guard try fm.destinationOfSymbolicLink(atPath: mount.appendingPathComponent("Applications").path) == "/Applications" else {
+                throw ReleaseError("DMG 缺少应用程序快捷方式")
+            }
         } catch {
             try run("/usr/bin/hdiutil", ["detach", mount.path])
             throw ReleaseError("DMG 内的应用校验失败或与 ZIP 不一致")

@@ -15,12 +15,20 @@
 		FF00000000000000000000B0 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000B1 /* AppSettings.swift */; };
 		FF000000000000000000001F /* BatteryDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0000000000000000000015 /* BatteryDevice.swift */; };
 		FF00000000000000000000E0 /* BatteryCurve.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000E1 /* BatteryCurve.swift */; };
+		FF00000000000000000000F0 /* PowerZ.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000F1 /* PowerZ.swift */; };
+		FF00000000000000000000F6 /* PowerChartScale.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000F7 /* PowerChartScale.swift */; };
+		FF00000000000000000000FE /* ChargeTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000FF /* ChargeTimeline.swift */; };
 		FF0000000000000000000020 /* BatteryDataSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0000000000000000000016 /* BatteryDataSource.swift */; };
 		FF0000000000000000000023 /* SamplingEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0000000000000000000019 /* SamplingEngine.swift */; };
+		FF00000000000000000000F2 /* PowerZMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000F3 /* PowerZMonitor.swift */; };
 		FF0000000000000000000024 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF000000000000000000001A /* SessionStore.swift */; };
 		FF0000000000000000000025 /* CSVExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF000000000000000000001B /* CSVExporter.swift */; };
 		FF0000000000000000000026 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF000000000000000000001C /* ContentView.swift */; };
 		FF00000000000000000000E2 /* BatteryCurveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000E3 /* BatteryCurveView.swift */; };
+		FF00000000000000000000F4 /* PowerZView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000F5 /* PowerZView.swift */; };
+		FF00000000000000000000FC /* ChargeDeviceCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000FD /* ChargeDeviceCard.swift */; };
+		FF00000000000000000000FA /* PowerZChart.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000FB /* PowerZChart.swift */; };
+		FF00000000000000000000F8 /* PowerChartRangeBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF00000000000000000000F9 /* PowerChartRangeBar.swift */; };
 		FF000000000000000000002B /* LibimobiledeviceSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF000000000000000000002A /* LibimobiledeviceSource.swift */; };
 		FF0000000000000000000030 /* PlatformSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF000000000000000000002E /* PlatformSources.swift */; };
 		FF0000000000000000000034 /* BreathingDot.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0000000000000000000035 /* BreathingDot.swift */; };
@@ -43,12 +51,20 @@
 		FF00000000000000000000B1 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		FF0000000000000000000015 /* BatteryDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryDevice.swift; sourceTree = "<group>"; };
 		FF00000000000000000000E1 /* BatteryCurve.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryCurve.swift; sourceTree = "<group>"; };
+		FF00000000000000000000F1 /* PowerZ.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerZ.swift; sourceTree = "<group>"; };
+		FF00000000000000000000F7 /* PowerChartScale.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerChartScale.swift; sourceTree = "<group>"; };
+		FF00000000000000000000FF /* ChargeTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChargeTimeline.swift; sourceTree = "<group>"; };
 		FF0000000000000000000016 /* BatteryDataSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryDataSource.swift; sourceTree = "<group>"; };
 		FF0000000000000000000019 /* SamplingEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamplingEngine.swift; sourceTree = "<group>"; };
+		FF00000000000000000000F3 /* PowerZMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerZMonitor.swift; sourceTree = "<group>"; };
 		FF000000000000000000001A /* SessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStore.swift; sourceTree = "<group>"; };
 		FF000000000000000000001B /* CSVExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CSVExporter.swift; sourceTree = "<group>"; };
 		FF000000000000000000001C /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		FF00000000000000000000E3 /* BatteryCurveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryCurveView.swift; sourceTree = "<group>"; };
+		FF00000000000000000000F5 /* PowerZView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerZView.swift; sourceTree = "<group>"; };
+		FF00000000000000000000FD /* ChargeDeviceCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChargeDeviceCard.swift; sourceTree = "<group>"; };
+		FF00000000000000000000FB /* PowerZChart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerZChart.swift; sourceTree = "<group>"; };
+		FF00000000000000000000F9 /* PowerChartRangeBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerChartRangeBar.swift; sourceTree = "<group>"; };
 		FF000000000000000000001D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		FF000000000000000000002A /* LibimobiledeviceSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibimobiledeviceSource.swift; sourceTree = "<group>"; };
 		FF000000000000000000002C /* XPinChargeTest.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = XPinChargeTest.icns; sourceTree = "<group>"; };
@@ -115,6 +131,9 @@
 			children = (
 				FF0000000000000000000015 /* BatteryDevice.swift */,
 				FF00000000000000000000E1 /* BatteryCurve.swift */,
+				FF00000000000000000000F1 /* PowerZ.swift */,
+				FF00000000000000000000F7 /* PowerChartScale.swift */,
+				FF00000000000000000000FF /* ChargeTimeline.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -133,6 +152,7 @@
 			isa = PBXGroup;
 			children = (
 				FF0000000000000000000019 /* SamplingEngine.swift */,
+				FF00000000000000000000F3 /* PowerZMonitor.swift */,
 				FF000000000000000000001A /* SessionStore.swift */,
 				FF000000000000000000001B /* CSVExporter.swift */,
 				FF0000000000000000000037 /* AutoTest.swift */,
@@ -149,6 +169,10 @@
 			children = (
 				FF000000000000000000001C /* ContentView.swift */,
 				FF00000000000000000000E3 /* BatteryCurveView.swift */,
+				FF00000000000000000000F5 /* PowerZView.swift */,
+				FF00000000000000000000FD /* ChargeDeviceCard.swift */,
+				FF00000000000000000000FB /* PowerZChart.swift */,
+				FF00000000000000000000F9 /* PowerChartRangeBar.swift */,
 				FF0000000000000000000035 /* BreathingDot.swift */,
 				FF00000000000000000000A5 /* XPinStyle.swift */,
 				FF00000000000000000000B9 /* UpdateControls.swift */,
@@ -260,12 +284,20 @@
 				FF00000000000000000000B0 /* AppSettings.swift in Sources */,
 				FF000000000000000000001F /* BatteryDevice.swift in Sources */,
 				FF00000000000000000000E0 /* BatteryCurve.swift in Sources */,
+				FF00000000000000000000F0 /* PowerZ.swift in Sources */,
+				FF00000000000000000000F6 /* PowerChartScale.swift in Sources */,
+				FF00000000000000000000FE /* ChargeTimeline.swift in Sources */,
 				FF0000000000000000000020 /* BatteryDataSource.swift in Sources */,
 				FF0000000000000000000023 /* SamplingEngine.swift in Sources */,
+				FF00000000000000000000F2 /* PowerZMonitor.swift in Sources */,
 				FF0000000000000000000024 /* SessionStore.swift in Sources */,
 				FF0000000000000000000025 /* CSVExporter.swift in Sources */,
 				FF0000000000000000000026 /* ContentView.swift in Sources */,
 				FF00000000000000000000E2 /* BatteryCurveView.swift in Sources */,
+				FF00000000000000000000F4 /* PowerZView.swift in Sources */,
+				FF00000000000000000000FC /* ChargeDeviceCard.swift in Sources */,
+				FF00000000000000000000FA /* PowerZChart.swift in Sources */,
+				FF00000000000000000000F8 /* PowerChartRangeBar.swift in Sources */,
 				FF000000000000000000002B /* LibimobiledeviceSource.swift in Sources */,
 				FF0000000000000000000030 /* PlatformSources.swift in Sources */,
 				FF0000000000000000000034 /* BreathingDot.swift in Sources */,

@@ -52,6 +52,18 @@ private final class Remote: ReleaseRemote {
                 try await Release(["0.0.2", mode]).execute(dist: work) { fatalError("access before validation") }
             }
         }
+        let meter = work.appendingPathComponent("Contents/Helpers/XPinChargeTestPowerZ")
+        try FileManager.default.createDirectory(at: meter.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try await fails { _ = try Release.requirePowerZ(in: work) }
+        try Data("fixture".utf8).write(to: meter)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: meter.path)
+        try await fails { _ = try Release.requirePowerZ(in: work) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: meter.path)
+        _ = try Release.requirePowerZ(in: work)
+        try FileManager.default.removeItem(at: meter)
+        try FileManager.default.createSymbolicLink(atPath: meter.path, withDestinationPath: "/usr/bin/true")
+        try await fails { _ = try Release.requirePowerZ(in: work) }
+        print("PASS POWER-Z release helper required, executable and not a symlink")
         let absent: [(Int, Any)] = [(200, NSNull()), (404, "not found")]
         for result in absent {
             let remote = Remote(result)

@@ -2,20 +2,20 @@
 
 目标为 Apple Silicon、macOS 13 及以上。开发机需要 Xcode 或 Command Line Tools、Rust stable（支持 edition 2024）、Cargo。构建 HDC 还需 Perl、Make 与网络，脚本固定源归档摘要并缓存构建结果。签名使用 OpenSSL 3。最终用户无需安装这些工具。
 
-在工程根目录执行以下命令。
+将 XPinCore v0.0.8 置于同级目录，在工程根目录执行以下命令。正式打包需要核心库的 Git 标签与 VERSION 一致且工作区干净。
 
 ```bash
 ./scripts/build-app.sh
 ./scripts/test.sh
 ./scripts/package-release.sh
 ./scripts/check-update.sh
-./scripts/publish-gitee.sh 0.0.8 --check
+./scripts/publish-gitee.sh 0.0.9 --check
 ```
 
 - `./scripts/build-app.sh --dev` 构建调试版并自动同步到 `/Applications/XPinChargeTest.app`，同时保留 `dist/` 中的应用和调试符号。同步失败时命令返回错误，已有同名正式版时会停止。应用正在运行时，完成测试后重新打开即可。
 - `../XPinCore/update-dev.sh` 依次更新性能版和充电版。正式打包前需重新运行无参数构建，该构建不会自动安装。命令行构建是发布入口。Xcode 工程保留，Embed helpers 阶段调用同一套资源与助手构建脚本。
 - `test.sh --smoke` 额外启动一次性测试应用，验证正常替换与回滚。测试标识和更新目录独立。
-- `package-release.sh` 只生成本地文件。它会创建并只读挂载 DMG，验证 ZIP 摘要、更新签名和两份应用的一致性。DMG 用于首次安装，ZIP 与 .zip.sig、.zip.sha256 用于更新。调试符号不随更新包分发。
+- `package-release.sh` 只生成本地文件。它会创建并只读挂载 DMG，验证 ZIP 摘要、更新签名、正式渠道、POWER-Z 助手和两份应用的一致性。DMG 用于首次安装，ZIP 与 .zip.sig、.zip.sha256 用于更新。调试符号不随更新包分发。
 - `check-update.sh` 在独立临时目录验证真实 ZIP 的解包与验签，并确认错误签名会被拒绝。
 
 ## 版本与密钥
@@ -29,14 +29,20 @@
 以下命令会对外发布，只在准备好发布时执行。GitHub 需要 gh 登录且远端已有对应标签。Gitee 使用独立的 GITEE_TOKEN 或 ~/.config/xpinchargetest/gitee-token。
 
 ```bash
-./scripts/publish-github.sh 0.0.8 --publish "充电测试更新说明"
-./scripts/publish-gitee.sh 0.0.8 "充电测试更新说明" --attach
+./scripts/publish-github.sh 0.0.9 --publish "充电测试更新说明"
+./scripts/publish-gitee.sh 0.0.9 "充电测试更新说明" --attach
 ```
 
 双平台发布时先发 GitHub，最后运行 Gitee 发布脚本并带上 `--attach`。确认附件齐全后，脚本会从当前源码构建本应用的开发版并同步到 `/Applications`，保留 `dist/` 下的正式版。离线校验、仅创建发布页或上传失败均不会触发同步。仅发 GitHub 或同步失败时，可单独运行 `./scripts/build-app.sh --sync-dev`。已运行的应用重新打开后生效。
 
 正式分发前请核对随包许可与源码提供安排，并在独立 Mac 上试装。当前应用使用本地 ad-hoc 签名，未做 Apple 公证。
 
+## POWER-Z 真表测试
+
+在没有其他程序占用 KM003C 时运行 `./scripts/test-powerz.sh dist/XPinChargeTest.app`。连接一只表，测量端接入实际负载。测试约 8 秒，在 `.build` 目录保存结果，不改动用户记录。
+
 ## iPhone 真机测试
+
+运行 `cargo test --release --manifest-path ios/Cargo.toml --locked device::tests::paired_bonjour -- --ignored --exact` 可验证已信任的 iPhone 无线发现。系统列表缺少设备时，可仅为这次测试设置 `XPIN_TEST_IOS_UDID` 指定一台已信任的 iPhone。程序仍需通过 Bonjour 找到并核实手机。请勿把设备标识写入仓库。
 
 只在有一台可用无线 iPhone 或 iPad 时运行 `./scripts/test-ios-live.sh 60`。它按每秒一轮的目标使用正式应用的 iOS 助手，验证读数时间戳并统计耗时。先拔掉 Mac 数据线。测试不保存会话，不写 CSV。

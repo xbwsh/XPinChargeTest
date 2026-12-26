@@ -37,12 +37,6 @@ struct ContentView: View {
     @ChargeState private var showHistory = false
     @ChargeState private var showWireless = false
 
-    private let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f
-    }()
-
     var body: some View {
         HStack(spacing: 0) {
             sidebar
@@ -127,6 +121,7 @@ struct ContentView: View {
         .task {
             AppDelegate.cleanup = { [engine, links] in
                 engine.pause()
+                engine.powerZ.retain([])
                 SessionStore.shared.flushDraft()
                 return links.beginShutdown(phone: engine.source(for: "libimobiledevice") as? LibimobiledeviceSource)
             }
@@ -153,7 +148,7 @@ struct ContentView: View {
             let savedDraft = await Task.detached(priority: .utility) { SessionStore.shared.loadDraft() }.value
             sessions = await history
             loadingDraft = false
-            if let draft = savedDraft, !draft.samples.isEmpty {
+            if let draft = savedDraft, draft.hasReadings {
                 alertRoute = .draft(draft)
 #if DEBUG
                 if ProcessInfo.processInfo.environment["XPINCHARGETEST_AUTOTEST_RESTORE"] == "1" {
@@ -198,8 +193,8 @@ struct ContentView: View {
                 secondaryButton: .cancel(Text("取消"))
             )
         case .draft(let session):
-            let count = session.samples.count
-            let duration = formatDuration(session.durationSeconds)
+            let count = session.retainedSamples.count + session.retainedPower.count
+            let duration = formatDuration(session.retainedDuration)
             return Alert(
                 title: Text("发现未保存的测试数据"),
                 message: Text("上次测试在退出前未正常结束（时长 \(duration)，共 \(count) 条样本）。\n是否恢复到历史记录？恢复后可重新打开导出 CSV。"),
@@ -266,7 +261,7 @@ struct ContentView: View {
                                 Text(isOffline(device) ? "离线" : device.levelText)
                             }
                             Spacer()
-                            Text(formatDuration(engine.elapsedSeconds)).monospacedDigit()
+                            Text(formatDuration(engine.powerZ.edits.duration(engine.elapsedSeconds, for: device.id))).monospacedDigit()
                         }.font(.caption).foregroundStyle(isOffline(device) ? XPin.warning : XPin.brand)
                     }.padding(.horizontal, 11).frame(minHeight: 58).contentShape(Rectangle())
                 }.buttonStyle(.plain).sidebarHighlight(selected: focusedDevice == device.id).sidebarTransition()
@@ -410,9 +405,11 @@ struct ContentView: View {
                 }
                 .keyboardShortcut("e", modifiers: .command)
                 .buttonStyle(XPinButton(fill: XPin.brand))
-                .disabled(recordBusy || session.samples.isEmpty)
+                .disabled(recordBusy || !session.canExport)
             }.buttonStyle(XPinButton())
-            BatteryCurveView(session: session)
+            BatteryCurveView(session: session, edit: recordBusy ? nil : { id, edit in
+                editSaved(session, device: id, change: edit)
+            })
         }
         .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -469,7 +466,7 @@ struct ContentView: View {
                     }.font(.system(size: 11)).foregroundStyle(offline && !checking ? XPin.warning : XPin.muted).frame(height: 24)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
-            if offline && !checking && links.active[device.id].map({ !links.missingLinks.contains($0) }) == true {
+            if offline && !checking && links.canRetry(device.id) {
                 Button("重连") {
                     Task {
                         do { try await links.reconnect(device.id, engine: engine) }
@@ -609,14 +606,6 @@ struct ContentView: View {
         }
     }
 
-    /// 电量分级色：低于 80% 蓝色，80%–99% 橙色，100% 绿色；无效读数使用次要色
-    private func levelColor(_ level: Int) -> Color {
-        guard level >= 0 else { return .secondary }
-        if level >= 100 { return XPin.brand }
-        if level >= 80 { return XPin.warning }
-        return XPin.blue
-    }
-
     private var dataPane: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 10) {
@@ -657,7 +646,7 @@ struct ContentView: View {
                 }
                 .keyboardShortcut("e", modifiers: .command)
                 .buttonStyle(XPinButton(fill: XPin.brand))
-                .disabled(handlingFiles || engine.state != .finished || completedSession?.samples.isEmpty != false)
+                .disabled(handlingFiles || engine.state != .finished || completedSession?.canExport != true)
             }.buttonStyle(XPinButton())
             HStack(spacing: 14) {
                 if engine.state == .running {
@@ -673,31 +662,35 @@ struct ContentView: View {
                 Label(formatDuration(engine.elapsedSeconds), systemImage: "timer")
                     .font(.system(size: 15, weight: .medium, design: .rounded)).monospacedDigit()
                 Spacer()
-                stat("样本数", String(engine.sampleCount))
+                stat("电量样本", String(engine.sampleCount))
                 if engine.staleSampleCount > 0 {
                     stat("异常样本", String(engine.staleSampleCount), warn: true)
                 }
             }.buttonStyle(XPinButton(fill: XPin.brand)).disabled(handlingFiles)
-            ScrollViewReader { reader in
-                ScrollView {
-                LazyVStack(spacing: 12) {
-                    if monitoredDevices.isEmpty {
-                        Text("设备已移出，仍可结束测试并导出已采集的数据。")
-                            .foregroundStyle(XPin.muted).padding()
+            GeometryReader { space in
+                let displayed = monitoredDevices
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing: 12) {
+                            if displayed.isEmpty {
+                                Text("设备已移出，仍可结束测试并导出已采集的数据。")
+                                    .foregroundStyle(XPin.muted).padding()
+                            }
+                            ForEach(displayed) { device in
+                                ChargeDeviceCard(device: device, sourceName: sourceName(for: device.sourceID),
+                                                 offline: isOffline(device), recent: engine.recentSamples(for: device.id),
+                                                 monitor: engine.powerZ, state: engine.state, elapsed: engine.elapsedSeconds,
+                                                 choose: { try engine.bindPowerZ($0, to: device.id) },
+                                                 singleSize: displayed.count == 1 ? space.size : nil,
+                                                 battery: engine.batteryCurve(for: device.id),
+                                                 edit: cardEditAction(for: device.id))
+                                    .id(device.id)
+                            }
+                        }.padding(1)
                     }
-                    ForEach(monitoredDevices) { device in
-                        HStack(alignment: .top, spacing: 18) {
-                            deviceInfoCell(device).frame(maxWidth: .infinity, alignment: .leading)
-                            Divider()
-                            deviceTableBlock(device).frame(width: 260)
-                            Divider()
-                            deviceStatusCell(device).frame(width: 112, alignment: .trailing)
-                        }.frame(minHeight: 136, alignment: .top).xpinCard().id(device.id)
+                    .onChange(of: focusRequest) { _ in
+                        if let focusedDevice { reader.scrollTo(focusedDevice, anchor: .top) }
                     }
-                }.padding(1)
-                }
-                .onChange(of: focusRequest) { _ in
-                    if let focusedDevice { reader.scrollTo(focusedDevice, anchor: .top) }
                 }
             }
         }
@@ -712,85 +705,6 @@ struct ContentView: View {
         }
     }
 
-    /// 数据1：设备信息
-    private func deviceInfoCell(_ device: BatteryDevice) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Circle().fill(isOffline(device) ? XPin.warning : XPin.brand).frame(width: 8, height: 8)
-                Text(device.deviceName).font(.system(size: 13, weight: .semibold))
-                    .lineLimit(2).truncationMode(.middle)
-            }
-            Text(sourceName(for: device.sourceID))
-                .font(.system(size: 10)).foregroundStyle(XPin.muted)
-            if let model = device.deviceModel, !model.isEmpty, !device.deviceName.contains(model) {
-                Text(model).font(.system(size: 10)).foregroundStyle(XPin.muted)
-            }
-        }.help("设备 ID：\(device.id)")
-    }
-
-    /// 数据2：竖向采样表格（使用引擎维护的最近样本缓存，避免每帧全量过滤）
-    private func deviceTableBlock(_ device: BatteryDevice) -> some View {
-        let rowLimit = 8
-        let rowHeight: CGFloat = 16
-        let rows = engine.recentSamples(for: device.id, limit: rowLimit)
-        return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 0) {
-                Text("时间").font(.system(size: 11, weight: .medium)).frame(width: 104, alignment: .leading)
-                Text("电量").font(.system(size: 11, weight: .medium)).frame(width: 74, alignment: .leading)
-                Text("状态").font(.system(size: 11, weight: .medium)).frame(width: 82, alignment: .leading)
-            }
-            .foregroundStyle(XPin.muted)
-            Divider()
-            // 固定八行的空间，第一条从底部出现，后续读数将旧行向上推。
-            VStack(alignment: .leading, spacing: 2) {
-                if rows.isEmpty {
-                    Text("等待采样数据…").font(.system(size: 10)).foregroundStyle(XPin.muted)
-                        .padding(.top, 6)
-                } else {
-                    ForEach(rows, id: \.id) { sample in
-                        HStack(spacing: 0) {
-                            Text(timeFormatter.string(from: sample.timestamp))
-                                .font(.system(size: 11, design: .monospaced)).frame(width: 104, alignment: .leading)
-                            Text(sample.levelText)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(levelColor(sample.batteryLevel))
-                                .frame(width: 74, alignment: .leading)
-                            Text(sample.isStale ? "未读到" : sample.chargingState == .unknown ? "—" : sample.chargingState.rawValue)
-                                .font(.system(size: 11))
-                                .foregroundStyle(sample.isStale ? XPin.warning : sample.chargingState == .unknown ? XPin.muted : levelColor(sample.batteryLevel))
-                                .frame(width: 82, alignment: .leading)
-                        }
-                        .frame(height: rowHeight)
-                    }
-                }
-            }
-            .frame(height: CGFloat(rowLimit) * rowHeight + CGFloat(rowLimit - 1) * 2,
-                   alignment: rows.isEmpty ? .topLeading : .bottomLeading)
-        }
-    }
-
-    /// 数据3：大号电量与状态（颜色按电量分级）
-    private func deviceStatusCell(_ device: BatteryDevice) -> some View {
-        let tint = levelColor(device.batteryLevel)
-        return VStack(alignment: .trailing, spacing: 4) {
-            Text(device.levelText)
-                .font(.system(size: 24, weight: .semibold, design: .rounded))
-                .foregroundStyle(tint)
-            // 状态无法可靠判断时不显示，避免误导
-            if isOffline(device) {
-                Text("离线").font(.caption).foregroundStyle(XPin.warning)
-            } else if device.chargingState != .unknown {
-                Text(device.chargingState.rawValue)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(tint)
-            }
-            if let last = device.lastUpdate {
-                Text(timeFormatter.string(from: last))
-                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(XPin.muted)
-            }
-        }
-    }
-
     private func sourceName(for id: String) -> String {
         switch id {
         case "libimobiledevice": return "iOS"
@@ -801,6 +715,54 @@ struct ContentView: View {
     }
 
     // MARK: - 行为
+
+    private func cardEditAction(for id: String) -> ((ChargeEdit) -> Void)? {
+        guard !recordBusy else { return nil }
+        let generation = engine.powerZ.generation
+        let previous = engine.powerZ.edits.byDevice[id]
+        return { change in
+            guard !recordBusy, engine.powerZ.generation == generation,
+                  engine.powerZ.edits.byDevice[id] == previous else { return }
+            if engine.state == .finished, let session = completedSession {
+                editSaved(session, device: id, change: change)
+            } else if engine.state == .running || engine.state == .paused {
+                engine.edit(change, for: id)
+                editFeedback(change)
+            }
+        }
+    }
+
+    private func editFeedback(_ change: ChargeEdit) {
+        switch change {
+        case .remove: showToast("已剪掉选区内的电量与功率，可撤销删除", icon: "scissors", duration: 2)
+        case .undo: showToast("已恢复这段电量与功率", icon: "arrow.uturn.backward", duration: 2)
+        }
+    }
+
+    private func editSaved(_ session: TestSession, device id: String, change: ChargeEdit) {
+        guard !recordBusy,
+              let current = [viewedSession, completedSession].compactMap({ $0 }).first(where: { $0.id == session.id }),
+              current.edits == session.edits, let updated = current.applying(change, to: id) else { return }
+        // Replace the file atomically before changing either visible copy.
+        // A failed save leaves the chart, undo stack and export status intact.
+        isSaving = true
+        Task { @MainActor in
+            defer { isSaving = false }
+            switch await SessionStore.shared.saveAsync(updated) {
+            case .success:
+                if viewedSession?.id == session.id { viewedSession = updated }
+                if completedSession?.id == session.id {
+                    completedSession = updated
+                    engine.didSaveEdits(updated, for: id)
+                }
+                saveProgress(session.id, [])
+                sessions = await SessionStore.shared.loadHistory()
+                editFeedback(change)
+            case .failure(let error):
+                notify("剪辑保存失败，原记录已保留。\n\(error.localizedDescription)")
+            }
+        }
+    }
 
     private func finishTest() {
         guard !handlingFiles, let session = engine.stop() else { return }

@@ -12,8 +12,8 @@ struct HistoryEntry: Identifiable, Codable, Sendable {
     init(_ session: TestSession) {
         id = session.id
         startedAt = session.startedAt
-        durationSeconds = session.durationSeconds
-        sampleCount = session.samples.count
+        durationSeconds = session.retainedDuration
+        sampleCount = session.retainedSamples.count + session.retainedPower.count
         var names: [String: String] = [:]
         // 结束前已断开的设备也应显示，因此从样本读取名称。
         for sample in session.samples where names[sample.deviceID] == nil {
@@ -60,6 +60,8 @@ final class SessionStore {
     private let drafts = DispatchQueue(label: "com.xpin.chargetest.drafts", qos: .utility)
     private var writingID: UUID?
     private var pending: [BatterySample] = []
+    private var pendingPower: [PowerZSample] = []
+    private var journalStarted = false
 
     init(directory override: URL? = nil) {
         directory = override ?? Self.defaultDirectory()
@@ -164,14 +166,18 @@ final class SessionStore {
     func saveDraft(_ batch: TestSession) {
         drafts.async { [self] in
             let first = writingID != batch.id
-            if first { pending.removeAll() }
+            if first { pending.removeAll(); pendingPower.removeAll(); journalStarted = false }
             writingID = batch.id
             pending.append(contentsOf: batch.samples)
+            if let power = batch.powerZ { pendingPower.append(contentsOf: power) }
             do {
-                var data = try JSONEncoder().encode(batch.withSamples(pending))
+                var data = try JSONEncoder().encode(batch.withSamples(pending, power: pendingPower))
                 data.append(10)
-                if first || pending.first?.index == 0 {
+                // Power can arrive before phone sample 0. Only replace the
+                // journal on the first successful write for this session.
+                if !journalStarted {
                     try data.write(to: journalURL, options: .atomic)
+                    journalStarted = true
                 } else {
                     let file = try FileHandle(forWritingTo: journalURL)
                     defer { try? file.close() }
@@ -185,6 +191,7 @@ final class SessionStore {
                     }
                 }
                 pending.removeAll(keepingCapacity: true)
+                pendingPower.removeAll(keepingCapacity: true)
             } catch {
                 NSLog("草稿写入失败，下批重试 %@", error.localizedDescription)
             }
@@ -199,14 +206,16 @@ final class SessionStore {
             if let data = try? Data(contentsOf: journalURL) {
                 var last: TestSession?
                 var samples: [BatterySample] = []
+                var power: [PowerZSample] = []
                 for line in data.split(separator: 10) {
                     // 异常退出可能截断最后一行，前面已写完的批次仍可恢复。
                     guard let batch = try? decoder.decode(TestSession.self, from: line),
                           last == nil || last?.id == batch.id else { break }
                     samples.append(contentsOf: batch.samples)
+                    if let rows = batch.powerZ { power.append(contentsOf: rows) }
                     last = batch
                 }
-                if let last { return last.withSamples(samples) }
+                if let last { return last.withSamples(samples, power: power) }
             }
             guard let data = try? Data(contentsOf: draftURL) else { return nil }
             return try? decoder.decode(TestSession.self, from: data)
@@ -226,14 +235,17 @@ final class SessionStore {
                 catch CocoaError.fileNoSuchFile { continue }
             }
             writingID = nil
+            journalStarted = false
             pending.removeAll()
+            pendingPower.removeAll()
         }
     }
 }
 
 private extension TestSession {
-    func withSamples(_ rows: [BatterySample]) -> TestSession {
+    func withSamples(_ rows: [BatterySample], power: [PowerZSample]) -> TestSession {
         TestSession(id: id, startedAt: startedAt, endedAt: endedAt, durationSeconds: durationSeconds,
-                    sourceID: sourceID, deviceIDs: deviceIDs, samples: rows)
+                    sourceID: sourceID, deviceIDs: deviceIDs, samples: rows, powerZ: power.isEmpty ? nil : power,
+                    edits: edits)
     }
 }

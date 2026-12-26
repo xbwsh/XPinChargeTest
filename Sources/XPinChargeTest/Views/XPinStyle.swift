@@ -17,6 +17,7 @@ struct PairingGuide: View {
     let hasHDC: Bool
     let search: () -> Void
     let wireless: () -> Void
+    @ChargeState private var preview = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -44,6 +45,10 @@ struct PairingGuide: View {
                 Button(action: wireless) {
                     Label("手动连接", systemImage: "wifi")
                 }.buttonStyle(XPinButton())
+                Button { preview = true } label: {
+                    Label("POWER-Z 预览", systemImage: "bolt.horizontal.circle")
+                }.buttonStyle(XPinButton())
+                .sheet(isPresented: $preview) { PowerZPreview() }
             }.padding(.top, 24)
             VStack(spacing: 15) {
                 hint("smartphone", "Android", "授权 USB 调试后可一键转无线，也可手动配对。")

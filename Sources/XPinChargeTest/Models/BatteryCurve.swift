@@ -8,48 +8,70 @@ struct BatteryCurve: Identifiable {
     }
 
     let id: String
-    let name: String
-    let readings: [Point]
-    let plotted: [Point]
-    let duration: Double
+    private(set) var name: String
+    private(set) var readings = [Point]()
+    private(set) var plotted = [Point]()
+    private(set) var duration: Double
+    private var segment = 0
+    private var previousUpdate: Date?
+
+    init(id: String, name: String, duration: Double = 1) {
+        self.id = id
+        self.name = name
+        self.duration = max(1, duration)
+    }
 
     static func curves(for session: TestSession) -> [BatteryCurve] {
-        Dictionary(grouping: session.samples, by: \.deviceID).map { key, rows in
-            BatteryCurve(id: key, rows: rows, duration: session.durationSeconds)
+        let edits = session.timeline
+        return Dictionary(grouping: session.samples, by: \.deviceID).compactMap { key, rows -> BatteryCurve? in
+            var curve = BatteryCurve(id: key, name: "未知设备", duration: session.duration(for: key))
+            var retained = false
+            for row in rows {
+                guard let visible = edits.retained(row) else { curve.breakLine(); continue }
+                retained = true
+                curve.append(visible)
+            }
+            return retained ? curve : nil
         }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
     }
 
-    private init(id: String, rows: [BatterySample], duration: Double) {
-        self.id = id
-        name = rows.first { !$0.deviceName.isEmpty && $0.deviceName != id }?.deviceName ?? "未知设备"
-        self.duration = max(1, duration, rows.last?.elapsedSeconds ?? 0)
-        var points: [Point] = []
-        var visible: [Point] = []
-        var segment = 0
-        var previousUpdate: Date?
-        for row in rows {
-            // 旧版本可能在断线时重复使用同一个设备时间戳。
-            guard row.hasValidLevel, row.deviceLastUpdate == nil || row.deviceLastUpdate != previousUpdate else {
-                if points.last?.segment == segment { segment += 1 }
-                continue
-            }
-            if let last = points.last, last.segment == segment,
-               row.elapsedSeconds - last.sample.elapsedSeconds > 1.5 {
-                segment += 1
-            }
-            previousUpdate = row.deviceLastUpdate
-            let point = Point(sample: row, segment: segment)
-            points.append(point)
-            // 水平线只需首尾两个点，悬停时仍查询原始读数。
-            if visible.count >= 2, visible[visible.count - 2].segment == segment,
-               visible[visible.count - 2].sample.batteryLevel == row.batteryLevel,
-               visible.last?.sample.batteryLevel == row.batteryLevel {
-                visible.removeLast()
-            }
-            visible.append(point)
+    mutating func breakLine() {
+        if readings.last?.segment == segment { segment += 1 }
+    }
+
+    // Both live and saved charts consume the same retained measurements.
+    // Compress only the drawing, keeping the actual times for inspection.
+    mutating func append(_ row: BatterySample) {
+        guard row.deviceID == id, row.elapsedSeconds.isFinite else { return }
+        if name == "未知设备", !row.deviceName.isEmpty, row.deviceName != id { name = row.deviceName }
+        duration = max(duration, row.elapsedSeconds)
+        guard row.hasValidLevel, row.deviceLastUpdate == nil || row.deviceLastUpdate != previousUpdate,
+              row.elapsedSeconds >= (readings.last?.sample.elapsedSeconds ?? 0) else {
+            breakLine()
+            return
         }
-        readings = points
-        plotted = visible
+        if let last = readings.last, row.elapsedSeconds - last.sample.elapsedSeconds > 1.5 { breakLine() }
+        previousUpdate = row.deviceLastUpdate
+        let point = Point(sample: row, segment: segment)
+        readings.append(point)
+        if plotted.count >= 2, plotted[plotted.count - 2].segment == segment,
+           plotted[plotted.count - 2].sample.batteryLevel == row.batteryLevel,
+           plotted.last?.sample.batteryLevel == row.batteryLevel {
+            plotted.removeLast()
+        }
+        plotted.append(point)
+    }
+
+    func window(_ range: ClosedRange<Double>) -> ArraySlice<Point> {
+        func boundary(_ predicate: (Double) -> Bool) -> Int {
+            var lo = 0, hi = readings.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if predicate(readings[mid].sample.elapsedSeconds) { hi = mid } else { lo = mid + 1 }
+            }
+            return lo
+        }
+        return readings[boundary { $0 >= range.lowerBound }..<boundary { $0 > range.upperBound }]
     }
 
     func nearest(to time: Double) -> BatterySample? {

@@ -10,6 +10,7 @@ struct TestDevice: Identifiable, Hashable, Decodable, Sendable {
     var platform: DevicePlatform = .android
     var hardwareSerial: String? = nil
     var modelCode: String? = nil
+    var osVersion: String? = nil
     var appleName: String? = nil
     var transportID: Int? = nil
     // Transport IDs are only unique within a particular ADB server.

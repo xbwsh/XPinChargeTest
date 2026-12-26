@@ -1,61 +1,6 @@
 import Foundation
 import Darwin
 
-/// One helper per explicitly selected iPhone. All calls are serialized by the
-/// source lock. Never reuse a timed-out pipe: its next reply could be stale.
-private final class IOSBatteryChannel {
-    private let process = Process()
-    private let request = Pipe()
-    private let response = Pipe()
-    private var ready = false
-
-    init(helper: URL, udid: String) throws {
-        process.executableURL = helper
-        process.arguments = ["stream", udid]
-        process.standardInput = request
-        process.standardOutput = response
-        process.standardError = FileHandle.nullDevice
-        guard fcntl(request.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        try process.run()
-    }
-
-    deinit {
-        try? request.fileHandleForWriting.close()
-        if process.isRunning { process.terminate() }
-        try? response.fileHandleForReading.close()
-    }
-
-    func read() -> String? {
-        guard process.isRunning else { return nil }
-        var command: UInt8 = 0x42 // B
-        guard Darwin.write(request.fileHandleForWriting.fileDescriptor, &command, 1) == 1 else { return nil }
-        let deadline = ProcessInfo.processInfo.systemUptime + (ready ? 2 : 13)
-        var data = Data()
-        let fd = response.fileHandleForReading.fileDescriptor
-        var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-        var buffer = [UInt8](repeating: 0, count: 1024)
-        while data.count < 8192 {
-            let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            guard remaining > 0 else { return nil }
-            let result = poll(&descriptor, 1, Int32(ceil(remaining * 1000)))
-            if result < 0 && errno == EINTR { continue }
-            guard result > 0, descriptor.revents & Int16(POLLIN) != 0 else { return nil }
-            let count = Darwin.read(fd, &buffer, buffer.count)
-            if count < 0 && errno == EINTR { continue }
-            guard count > 0 else { return nil }
-            data.append(contentsOf: buffer.prefix(count))
-            if data.last == 0 {
-                ready = true
-                return String(data: data.dropLast(), encoding: .utf8)
-            }
-        }
-        return nil
-    }
-}
-
-
 /// Battery streams always use verified Wi-Fi, via usbmuxd or Bonjour.
 final class LibimobiledeviceSource: DeviceBatterySource, @unchecked Sendable {
     let id = "libimobiledevice"
@@ -67,7 +12,7 @@ final class LibimobiledeviceSource: DeviceBatterySource, @unchecked Sendable {
     // After activation, mutable channel state is confined to this reader's queue.
     private final class Reader: @unchecked Sendable {
         let queue = DispatchQueue(label: "XPinChargeTest.iPhone", qos: .userInitiated)
-        var channel: IOSBatteryChannel?
+        var channel: HelperChannel?
         var last: BatteryDevice?
         var info: (name: String, model: String, type: String)?
     }
@@ -151,7 +96,7 @@ final class LibimobiledeviceSource: DeviceBatterySource, @unchecked Sendable {
             // A late failure must never reopen a phone after manual detach.
             if attempt > 0 && !lock.withLock({ readers[key] === reader }) { break }
             if reader.channel == nil {
-                reader.channel = try? IOSBatteryChannel(helper: helperURL, udid: key)
+                reader.channel = try? HelperChannel(helper: helperURL, key: key)
             }
             guard let text = reader.channel?.read(), let battery = Self.parseBattery(text) else {
                 reader.channel = nil

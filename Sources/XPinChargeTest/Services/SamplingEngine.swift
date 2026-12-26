@@ -19,6 +19,10 @@ struct TestSession: Codable, Identifiable {
     let sourceID: String
     let deviceIDs: [String]
     let samples: [BatterySample]
+    var powerZ: [PowerZSample]? = nil
+    var edits: ChargeEdits? = nil
+    var hasPowerZ: Bool { powerZ?.isEmpty == false }
+    var hasReadings: Bool { !samples.isEmpty || hasPowerZ }
 }
 
 @MainActor
@@ -40,9 +44,11 @@ final class SamplingEngine: ObservableObject {
 
     private let store: SessionStore
     private var sessionID = UUID()
+    let powerZ: PowerZMonitor
     private var draftCursor = 0
+    private var powerCursor = 0
     private let sources: [BatteryDataSource]
-    private var samplingTasks: [Task<Void, Never>] = []
+    private var samplingTasks: [String?: Task<Void, Never>] = [:]
     private var displayTimer: Timer?
     private var segmentStart: Date?
     private var accumulated: Double = 0
@@ -50,6 +56,9 @@ final class SamplingEngine: ObservableObject {
     private var sampleIndex: Int = 0
     /// 每个设备最近若干条样本，供实时表格直接使用，避免每次渲染全量过滤
     private var recentByDevice: [String: [BatterySample]] = [:]
+    private var batteryCurves = [String: BatteryCurve]()
+
+    func batteryCurve(for id: String) -> BatteryCurve? { batteryCurves[id] }
     /// 运行中的草稿保存节流
     private var lastDraftSavedAt: Date = .distantPast
     private let draftInterval: TimeInterval = 10
@@ -57,20 +66,57 @@ final class SamplingEngine: ObservableObject {
     private var wakeLock: CaptureWakeLock?
     var onStateChange: ((RunState) -> Void)?
 
-    init(sources: [BatteryDataSource], store: SessionStore = .shared) {
+    init(sources: [BatteryDataSource], store: SessionStore = .shared, powerZ: PowerZMonitor? = nil) {
         self.store = store
         self.sources = sources
+        self.powerZ = powerZ ?? PowerZMonitor()
+        self.powerZ.onSample = { [weak self] in self?.saveDraftIfDue() }
+    }
+
+    func bindPowerZ(_ meter: PowerZMeter, to id: String) throws {
+        guard selectedDeviceIDs.contains(id) else { throw CommandError.failed("请先连接需要测量的手机。") }
+        try powerZ.bind(meter, to: id)
     }
 
     deinit {
-        samplingTasks.forEach { $0.cancel() }
+        samplingTasks.values.forEach { $0.cancel() }
         displayTimer?.invalidate()
     }
 
     /// 获取指定平台的数据源（用于无线切换等操作）
     func source(for id: String) -> BatteryDataSource? { sources.first { $0.id == id } }
 
-    var sampleCount: Int { samples.count }
+    private var removedCount = 0
+    var sampleCount: Int { samples.count - removedCount }
+    private var savedEdits: ChargeEdits? { powerZ.edits.byDevice.isEmpty ? nil : powerZ.edits }
+
+    /// Editing never changes the sampling clock or the raw journal cursors.
+    /// Late phone responses are projected through the same edits on arrival.
+    func edit(_ change: ChargeEdit, for id: String) {
+        guard state == .running || state == .paused else { return }
+        var changes = powerZ.edits
+        guard changes.apply(change, to: id) else { return }
+        applyEdits(changes, for: id)
+        saveDraftNow(force: true)
+    }
+
+    func didSaveEdits(_ session: TestSession, for id: String) {
+        guard state == .finished, session.id == sessionID else { return }
+        applyEdits(session.timeline, for: id)
+    }
+
+    private func applyEdits(_ changes: ChargeEdits, for id: String) {
+        powerZ.updateEdits(changes, for: id)
+        rebuildRecent()
+    }
+
+    private func rebuildRecent() {
+        recentByDevice = [:]
+        batteryCurves = [:]
+        removedCount = 0
+        staleSampleCount = 0
+        updateRecent(samples)
+    }
 
     /// 指定设备的最近样本，按采集顺序排列，最新一条在末尾
     func recentSamples(for deviceID: String, limit: Int = 8) -> [BatterySample] {
@@ -86,6 +132,7 @@ final class SamplingEngine: ObservableObject {
     func chooseDevices(_ ids: Set<String>) {
         guard selectedDeviceIDs != ids else { return }
         selectedDeviceIDs = ids
+        powerZ.retain(ids)
         if state == .running { startSamplingLoop() }
     }
 
@@ -126,6 +173,7 @@ final class SamplingEngine: ObservableObject {
         clearMeasurements()
         sessionStart = Date()
         segmentStart = sessionStart
+        if let segmentStart { powerZ.record(since: segmentStart, elapsed: 0) }
         state = .running
         startDisplayTimer()
         startSamplingLoop()
@@ -143,8 +191,10 @@ final class SamplingEngine: ObservableObject {
         clearMeasurements()
         sessionStart = Date()
         segmentStart = state == .running ? sessionStart : nil
-        // Keep the current loop and USB pause state. An in-flight read belongs
-        // to the old session and will be discarded when it returns.
+        if let segmentStart { powerZ.record(since: segmentStart, elapsed: 0) }
+        // Cancel the old HDC stream now. A late packet from the previous
+        // session cannot drive the new clock. Other readers keep their cadence.
+        for id in selectedDeviceIDs { restartHarmonyReader(id) }
     }
 
     func forgetFinishedSession(_ id: UUID) {
@@ -155,10 +205,14 @@ final class SamplingEngine: ObservableObject {
 
     private func clearMeasurements() {
         draftCursor = 0
+        powerCursor = 0
+        powerZ.clear()
         elapsedSeconds = 0
         samples = []
         staleSampleCount = 0
+        removedCount = 0
         recentByDevice = [:]
+        batteryCurves = [:]
         accumulated = 0
         sampleIndex = 0
         lastDraftSavedAt = .distantPast
@@ -170,6 +224,7 @@ final class SamplingEngine: ObservableObject {
         segmentStart = nil
         stopDisplayTimer()
         elapsedSeconds = accumulated
+        powerZ.suspend(paused: true)
         state = .paused
         cancelSampling()
         saveDraftNow()
@@ -178,6 +233,7 @@ final class SamplingEngine: ObservableObject {
     func resume() {
         guard state == .paused else { return }
         segmentStart = Date()
+        if let segmentStart { powerZ.record(since: segmentStart, elapsed: accumulated) }
         state = .running
         startDisplayTimer()
         startSamplingLoop()
@@ -191,6 +247,7 @@ final class SamplingEngine: ObservableObject {
         cancelSampling()
         stopDisplayTimer()
         elapsedSeconds = accumulated
+        powerZ.suspend(paused: false)
         state = .finished
 
         saveDraftNow()
@@ -201,7 +258,7 @@ final class SamplingEngine: ObservableObject {
             durationSeconds: accumulated,
             sourceID: "multi",
             deviceIDs: Array(selectedDeviceIDs),
-            samples: samples
+            samples: samples, powerZ: powerZ.samples.isEmpty ? nil : powerZ.samples, edits: savedEdits
         )
         sessionStart = nil
         // 草稿在最终会话保存成功后由调用方清除；这里先保留，防止保存前退出丢数据
@@ -212,16 +269,12 @@ final class SamplingEngine: ObservableObject {
     func restore(_ session: TestSession) {
         cancelSampling()
         stopDisplayTimer()
+        powerZ.retain([])
+        powerZ.suspend(paused: false)
+        powerZ.clear(restoring: session.powerZ ?? [], edits: session.timeline)
         sessionID = session.id
         samples = session.samples
-        staleSampleCount = session.samples.filter(\.isStale).count
-        recentByDevice = [:]
-        for sample in session.samples {
-            var list = recentByDevice[sample.deviceID] ?? []
-            list.append(sample)
-            if list.count > 8 { list.removeFirst(list.count - 8) }
-            recentByDevice[sample.deviceID] = list
-        }
+        rebuildRecent()
         accumulated = session.durationSeconds
         elapsedSeconds = session.durationSeconds
         segmentStart = nil
@@ -241,15 +294,22 @@ final class SamplingEngine: ObservableObject {
             durationSeconds: currentElapsed,
             sourceID: "multi",
             deviceIDs: Array(selectedDeviceIDs),
-            samples: Array(samples[draftCursor...])
+            samples: Array(samples[draftCursor...]),
+            powerZ: powerCursor < powerZ.samples.count ? Array(powerZ.samples[powerCursor...]) : nil,
+            edits: savedEdits
         )
     }
 
-    private func saveDraftNow() {
-        guard draftCursor < samples.count else { return }
+    private func saveDraftIfDue() {
+        if Date().timeIntervalSince(lastDraftSavedAt) >= draftInterval { saveDraftNow() }
+    }
+
+    private func saveDraftNow(force: Bool = false) {
+        guard force || draftCursor < samples.count || powerCursor < powerZ.samples.count else { return }
         lastDraftSavedAt = Date()
         store.saveDraft(currentDraft())
         draftCursor = samples.count
+        powerCursor = powerZ.samples.count
     }
 
     // MARK: - 定时逻辑
@@ -270,7 +330,7 @@ final class SamplingEngine: ObservableObject {
     }
 
     private func cancelSampling() {
-        samplingTasks.forEach { $0.cancel() }
+        samplingTasks.values.forEach { $0.cancel() }
         samplingTasks.removeAll()
     }
 
@@ -280,16 +340,77 @@ final class SamplingEngine: ObservableObject {
         // support individually timed reads, including multiple phones per platform.
         let keys: [String?] = sources.allSatisfy { $0 is DeviceBatterySource }
             ? selectedDeviceIDs.sorted().map { Optional($0) } : [nil]
-        samplingTasks = keys.map { key in
-            Task { @MainActor [weak self] in
-                while !Task.isCancelled {
-                    let tick = ContinuousClock.now
-                    guard self != nil else { return }
-                    await self?.performSample(key)
-                    guard !Task.isCancelled else { return }
-                    // Never issue catch-up reads for elapsed seconds.
-                    try? await Task.sleep(until: tick.advanced(by: .seconds(1)), clock: .continuous)
+        for key in keys { startReader(key) }
+    }
+
+    func restartHarmonyReader(_ key: String) {
+        guard state == .running, samplingTasks[key] != nil,
+              let source = source(for: "hdc") as? WirelessSource, source.batteryStream(for: key) != nil else { return }
+        startReader(key)
+    }
+
+    // On battery some phones suspend the shell's sleep timer. While another
+    // collector is active the device stays busy and opening a shell every
+    // second competes with its counter queries. Presence only selects timing.
+    private static func pollFromMac(_ row: BatteryDevice, physicalID: String) -> Bool {
+        !row.acPowered && row.chargingState == .discharging &&
+            !CapturePresence.shared.isVisible(.performance, for: physicalID)
+    }
+
+    private func startReader(_ key: String?) {
+        samplingTasks[key]?.cancel()
+        let harmony = source(for: "hdc") as? WirelessSource
+        samplingTasks[key] = Task { @MainActor [weak self] in
+            var pollingOnly: UUID?
+            while !Task.isCancelled {
+                guard self != nil else { return }
+                if let key, let harmony, let feed = harmony.batteryStream(for: key),
+                   feed.token != pollingOnly, !Self.pollFromMac(feed.last, physicalID: feed.physicalID) {
+                    let session = self?.sessionID
+                    var received = false
+                    var switchToPolling = false
+                    do {
+                        for try await observation in try await feed.open() {
+                            guard !Task.isCancelled, let self, self.state == .running else { return }
+                            guard self.sessionID == session, let start = self.segmentStart else { break }
+                            let now = Date()
+                            guard observation.sampledAt >= start, observation.sampledAt <= now,
+                                  now.timeIntervalSince(observation.sampledAt) <= 10 else { continue }
+                            guard let row = harmony.accept(observation, for: key, token: feed.token) else { break }
+                            self.record([row], for: key, since: start, observedAt: observation.sampledAt)
+                            received = true
+                            // Recheck before awaiting another device-side tick:
+                            // the last performance request may have just ended.
+                            if !row.acPowered, row.chargingState == .discharging {
+                                let delay = 1 - now.timeIntervalSince(observation.sampledAt)
+                                if delay > 0 {
+                                    try await Task.sleep(for: .seconds(delay))
+                                    if Self.pollFromMac(row, physicalID: feed.physicalID) {
+                                        switchToPolling = true
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    } catch CommandError.timeout {
+                        // An established but stalled stream can time out repeatedly.
+                        pollingOnly = feed.token
+                    } catch {
+                        // The normal verified read below checks connectivity.
+                        // Only the running session's recovery path may redial.
+                    }
+                    guard !Task.isCancelled, self?.state == .running else { return }
+                    guard self?.sessionID == session, harmony.batteryStream(for: key)?.token == feed.token else { continue }
+                    if switchToPolling { continue }
+                    // Older shells may not support timed output. Avoid probing
+                    // them every second. Retry on a new attachment or session.
+                    if !received { pollingOnly = feed.token }
                 }
+                let tick = ContinuousClock.now
+                await self?.performSample(key)
+                guard !Task.isCancelled else { return }
+                // Never issue catch-up reads for elapsed seconds.
+                try? await Task.sleep(until: tick.advanced(by: .seconds(1)), clock: .continuous)
             }
         }
     }
@@ -311,6 +432,11 @@ final class SamplingEngine: ObservableObject {
         }
         guard readingSession == sessionID, state == .running, !Task.isCancelled,
               selectedDeviceIDs == selection, let segmentStart else { return }
+        record(rows, for: key, since: segmentStart)
+    }
+
+    private func record(_ rows: [BatteryDevice], for key: String?, since segmentStart: Date, observedAt: Date? = nil) {
+        let selection = selectedDeviceIDs
         if let key {
             if let index = devices.firstIndex(where: { $0.id == key }) {
                 devices[index] = rows.first ?? devices[index].unavailable
@@ -324,7 +450,7 @@ final class SamplingEngine: ObservableObject {
         for device in rows where targets.contains(device.id) {
             let age = device.lastUpdate.map { now.timeIntervalSince($0) }
             let stale = device.batteryLevel < 0
-            let timestamp = stale ? now : (device.lastUpdate ?? now)
+            let timestamp = observedAt ?? (stale ? now : (device.lastUpdate ?? now))
             newSamples.append(BatterySample(
                 id: UUID(), index: sampleIndex, timestamp: timestamp,
                 elapsedSeconds: accumulated + timestamp.timeIntervalSince(segmentStart),
@@ -351,9 +477,19 @@ final class SamplingEngine: ObservableObject {
 
         samples.append(contentsOf: newSamples)
 
-        // 增量更新统计与最近样本缓存（O(devices) 而不是 O(samples)）
+        updateRecent(newSamples)
+        saveDraftIfDue()
+    }
+
+    private func updateRecent(_ rows: [BatterySample]) {
         var newStale = 0
-        for sample in newSamples {
+        for original in rows {
+            guard let sample = powerZ.edits.retained(original) else {
+                removedCount += 1
+                batteryCurves[original.deviceID]?.breakLine()
+                continue
+            }
+            batteryCurves[sample.deviceID, default: BatteryCurve(id: sample.deviceID, name: "未知设备")].append(sample)
             if sample.isStale { newStale += 1 }
             var list = recentByDevice[sample.deviceID] ?? []
             list.append(sample)
@@ -361,10 +497,5 @@ final class SamplingEngine: ObservableObject {
             recentByDevice[sample.deviceID] = list
         }
         staleSampleCount += newStale
-
-        // 定期落盘草稿，防止进程意外退出/断电导致整段测试数据丢失
-        if now.timeIntervalSince(lastDraftSavedAt) >= draftInterval {
-            saveDraftNow()
-        }
     }
 }

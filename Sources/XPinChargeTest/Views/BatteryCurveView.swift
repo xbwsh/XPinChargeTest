@@ -50,23 +50,33 @@ private func elapsed(_ seconds: Double) -> String {
 
 struct BatteryCurveView: View {
     let session: TestSession
+    var edit: ((String, ChargeEdit) -> Void)? = nil
     @ChargeState private var data: CurveData?
     @ChargeState private var mode = CurveMode.together
     @ChargeState private var selected = 0
+    @ChargeState private var showPower = false
     @ChargeState private var cursor: Double?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 18) {
-                Label("电量曲线", systemImage: "chart.xyaxis.line").font(.headline)
+                if session.hasPowerZ {
+                    XPinSegments("曲线", selection: $showPower, options: [false, true]) {
+                        $0 ? "POWER-Z" : "电量曲线"
+                    }.frame(width: 210)
+                } else {
+                    Label("电量曲线", systemImage: "chart.xyaxis.line").font(.headline)
+                }
                 Spacer()
-                if let data, data.lines.count > 1 {
+                if !showPower, let data, data.lines.count > 1 {
                     XPinSegments("显示方式", selection: $mode, options: CurveMode.allCases) {
                         $0.rawValue
                     }.frame(width: 284)
                 }
             }
-            if let data {
+            if showPower {
+                PowerZHistory(session: session, batteries: data?.lines.map(\.curve) ?? [], edit: edit)
+            } else if let data {
                 if data.lines.isEmpty {
                     Text("这次测试没有采样记录").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if data.lines.count == 1 || mode == .single {
@@ -81,9 +91,14 @@ struct BatteryCurveView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: mode) { _ in cursor = nil }
         .onChange(of: selected) { _ in cursor = nil }
-        .task {
+        .task(id: session.edits) {
+            if session.samples.isEmpty && session.hasPowerZ { showPower = true }
             let record = session
-            data = await Task.detached(priority: .userInitiated) { CurveData(record) }.value
+            let refreshed = await Task.detached(priority: .userInitiated) { CurveData(record) }.value
+            guard !Task.isCancelled else { return }
+            if !refreshed.lines.indices.contains(selected) { selected = 0 }
+            cursor = nil
+            data = refreshed
         }
     }
 

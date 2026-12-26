@@ -49,7 +49,7 @@ struct BatterySample: Identifiable, Codable, Equatable {
     let id: UUID
     let index: Int
     let timestamp: Date
-    let elapsedSeconds: Double
+    var elapsedSeconds: Double
     let deviceID: String
     let deviceName: String
     let batteryLevel: Int

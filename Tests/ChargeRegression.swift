@@ -85,6 +85,194 @@ struct ChargeRegression {
         print("PASS Harmony identity retry, stale transport filtering, offline diagnosis and mismatch rejection")
     }
 
+    @MainActor static func harmonyStream() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let tool = folder.appendingPathComponent("hdc")
+        let script = #"""
+        #!/bin/bash
+        cd "$(dirname "$0")" || exit 1
+        if [[ "$4" != *XPIN_CLOCK* ]]; then
+            printf '%064d\ncapacity: 30\n' 1
+            exit
+        fi
+        echo $$ >> streams
+        echo 'XPIN_CLOCK=1700000000000 +0000'
+        sleep 1.3
+        for i in 0 1; do
+            printf '%064d\n' 1
+            echo "Current time: 2023-11-14 22:13:2$i.100"
+            echo "capacity: $((70+i))"
+            echo "XPIN_END=170000000${i}150"
+        done
+        exec sleep 6
+        """#
+        try script.write(to: tool, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        let client = HDC(executable: tool)
+        let serial = String(repeating: "0", count: 63) + "1"
+        let phone = TestDevice(id: "192.0.2.1:5555", state: "device", transport: "Wi-Fi",
+                               platform: .harmonyOS, hardwareSerial: serial)
+        let source = WirelessSource("hdc")
+        let engine = SamplingEngine(sources: [source], store: SessionStore(directory: folder.appendingPathComponent("session")))
+        try await source.attachHarmony(phone, client: client, expected: serial)
+        engine.chooseDevices([phone.key])
+        let pids = folder.appendingPathComponent("streams")
+        func launches() -> [Int32] {
+            ((try? String(contentsOf: pids, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { Int32($0) }
+        }
+        precondition(launches().isEmpty)
+        await engine.start()
+        for _ in 0..<75 where engine.samples.count < 2 { try await Task.sleep(for: .milliseconds(40)) }
+        let rows = engine.samples
+        precondition(rows.map(\.batteryLevel) == [70,71] && engine.staleSampleCount == 0)
+        precondition(abs(rows[1].elapsedSeconds - rows[0].elapsedSeconds - 1) < 0.001)
+        precondition((rows[0].dataAgeSeconds ?? 0) > 1 && launches().count == 1)
+        precondition(engine.batteryCurve(for: phone.key)?.readings.map(\.sample) == rows)
+        engine.pause()
+        try await Task.sleep(for: .milliseconds(140))
+        precondition(engine.samples == rows && launches().allSatisfy { kill($0,0) != 0 })
+        engine.resume()
+        for _ in 0..<40 where launches().count < 2 { try await Task.sleep(for: .milliseconds(25)) }
+        try engine.resetRecording(engine.resetTarget!)
+        // When a once-working shell stalls, verify subsequent independent
+        // reads instead of repeatedly waiting for the same stream to time out.
+        for _ in 0..<210 where engine.samples.count < 4 { try await Task.sleep(for: .milliseconds(40)) }
+        let session = engine.stop()!
+        precondition(session.samples.map(\.batteryLevel) == [70,71,30,30] && launches().count == 3)
+        precondition(session.samples[2].elapsedSeconds - session.samples[1].elapsedSeconds > 3)
+        try await Task.sleep(for: .milliseconds(150))
+        precondition(launches().allSatisfy { kill($0,0) != 0 })
+        precondition(WirelessSource.harmony("capacity: -1\nbatteryLevel: 3") == nil)
+        precondition(WirelessSource.harmony("BatteryService\nbatteryLevel: 3") == nil)
+        precondition(WirelessSource.harmony("present: 0\ncapacity: 0") == nil)
+        precondition(WirelessSource.harmony("capacity: 0")?.level == 0)
+        precondition(WirelessSource.harmony("batteryLevel: 0.42")?.level == 42)
+        precondition(WirelessSource.harmony("batteryLevel: 1.0")?.level == 100)
+        precondition(WirelessSource.harmony("batteryLevel: 1%")?.level == 1)
+        precondition(WirelessSource.harmony("batteryLevel: 62")?.level == 62)
+        for code in 0...7 { precondition(WirelessSource.harmony("batteryLevel: \(code)") == nil) }
+        let unknown = WirelessSource.harmony("capacity: 72\npluggedType: -1\nchargingStatus: 1")
+        precondition(unknown?.level == 72 && unknown?.charging == nil && unknown?.ac == false)
+        precondition(WirelessSource.android("level: 125\nscale: 250")?.level == 50)
+        precondition(WirelessSource.android("level: 95\nscale: 90") == nil)
+        precondition(WirelessSource.android("level: 90\nscale: invalid") == nil)
+        print("PASS Harmony delayed real timestamps, stream timeout fallback, cleanup and no pre-reset replay")
+
+        let changingPower = #"""
+        #!/bin/bash
+        cd "$(dirname "$0")" || exit 1
+        if [[ "$4" == *XPIN_CLOCK* ]]; then
+            echo $$ >> streams
+            echo 'XPIN_CLOCK=1700000000000 +0000'
+            sleep 0.25
+            printf '%064d\n' 1
+            echo 'Current time: 2023-11-14 22:13:20.100'
+            printf 'capacity: 43\npluggedType: 0\nchargingStatus: 0\n'
+            echo 'XPIN_END=1700000000150'
+            exec sleep 6
+        fi
+        echo read >> polls
+        printf '%064d\n' 1
+        case $(wc -l < polls | tr -d ' ') in
+            1|2) printf 'capacity: 41\npluggedType: 0\nchargingStatus: 0\n' ;;
+            3) printf 'capacity: 42\npluggedType: 1\nchargingStatus: 1\n' ;;
+            *) printf 'capacity: 44\npluggedType: 0\nchargingStatus: 0\n' ;;
+        esac
+        """#
+        try changingPower.write(to: tool, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        try await source.attachHarmony(phone, client: client, expected: serial)
+        await engine.start()
+        for _ in 0..<155 where engine.samples.count < 4 { try await Task.sleep(for: .milliseconds(40)) }
+        let switched = engine.stop()!.samples
+        precondition(switched.map(\.batteryLevel) == [41,42,43,44] && launches().count == 4)
+        precondition(switched.map(\.acPowered) == [false,true,false,false])
+        precondition(switched[3].elapsedSeconds - switched[2].elapsedSeconds > 0.8)
+        print("PASS Harmony discharging polls, powered stream and unplugged handoff without duplicate samples")
+    }
+
+    @MainActor static func harmonyMove() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let tool = folder.appendingPathComponent("hdc")
+        let script = #"""
+        #!/bin/bash
+        cd "$(dirname "$0")" || exit 1
+        addr=$(cat route)
+        if [[ $1 == tconn || $3 == tmode ]]; then touch unwanted; exit 1; fi
+        if [[ $1 == list ]]; then
+            echo "192.0.2.1:38457 TCP Offline"
+            echo "$addr TCP Connected"
+            if [[ -e usb ]]; then echo "mobile USB Connected"; fi
+        elif [[ $2 == "$addr" || ( $2 == mobile && -e usb ) ]]; then
+            printf '%064d\n' 9
+            echo "const.product.name=Test Harmony"
+            case "$2" in
+                192.0.2.2:*) echo "capacity: 71" ;;
+                192.0.2.3:*) echo "capacity: 72" ;;
+                *) echo "capacity: 73" ;;
+            esac
+        else
+            echo '[Fail] target unavailable'
+        fi
+        """#
+        try script.write(to: tool, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        let history = WirelessHistoryStore(directory: folder)
+        let client = HDC(executable: tool)
+        let links = PairingSession(helper: URL(fileURLWithPath: "/usr/bin/false"), store: history, adb: nil, hdc: client)
+        let source = WirelessSource("hdc")
+        let engine = SamplingEngine(sources: [source], store: SessionStore(directory: folder.appendingPathComponent("record")))
+        let route = folder.appendingPathComponent("route")
+        let usb = folder.appendingPathComponent("usb")
+        try Data().write(to: usb)
+        try "192.0.2.2:5555".write(to: route, atomically: true, encoding: .utf8)
+        await links.search()
+        let selected = try await links.wireless(links.devices.first { !$0.isWireless }!)
+        let key = selected.key
+        precondition(links.active.isEmpty && selected.id == "192.0.2.2:5555" && key != selected.id)
+        try fm.removeItem(at: usb)
+        try await links.attach(selected, engine: engine)
+        precondition(engine.devices.first?.batteryLevel == 71 && links.active[key] == selected)
+        try "192.0.2.3:38654".write(to: route, atomically: true, encoding: .utf8)
+        await links.search()
+        precondition(links.history.first?.address == "192.0.2.3:38654" && links.active[key] == selected)
+        await engine.refreshOnce()
+        precondition(engine.devices.first?.batteryLevel == -1 && links.active[key] == selected)
+        try await links.reconnect(key, engine: engine)
+        precondition(links.active[key]?.id == "192.0.2.3:38654" && engine.devices.first?.batteryLevel == 72)
+        await engine.start()
+        let watch = Task { await links.watch(engine) }
+        defer { watch.cancel() }
+        let id = engine.resetTarget
+        for _ in 0..<50 where engine.samples.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try "192.0.2.4:5577".write(to: route, atomically: true, encoding: .utf8)
+        for _ in 0..<160 where engine.samples.last?.batteryLevel != 73 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        watch.cancel()
+        await watch.value
+        let record = engine.stop()!
+        precondition(record.id == id && record.deviceIDs == [key] && record.samples.allSatisfy { $0.deviceID == key })
+        precondition(record.samples.first?.batteryLevel == 72 && record.samples.last?.batteryLevel == 73)
+        precondition(record.samples.contains { $0.isStale && $0.batteryLevel == -1 })
+        let curve = engine.batteryCurve(for: key)!
+        precondition(curve.readings.first?.segment != curve.readings.last?.segment)
+        precondition(curve.nearest(to: record.samples.first { $0.isStale }!.elapsedSeconds) == nil)
+        precondition(links.active[key]?.id == "192.0.2.4:5577" && links.history.first?.address == "192.0.2.4:5577")
+        try await links.disconnect(links.active[key]!, engine: engine)
+        await links.search()
+        precondition(links.active.isEmpty && !source.isActive(key) && engine.selectedDeviceIDs.isEmpty)
+        await links.close()
+        precondition(!fm.fileExists(atPath: folder.appendingPathComponent("unwanted").path))
+        print("PASS Harmony USB handoff, discovery without attach, manual and running address recovery, gap and detach")
+    }
+
     @MainActor static func disconnectedSamples() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -424,6 +612,7 @@ struct ChargeRegression {
     }
 
     static func main() async throws {
+        try await powerZRegression()
         try await independentReaders()
         try await resetLifecycle()
         try await usbLifecycle()
@@ -447,6 +636,8 @@ struct ChargeRegression {
         print("PASS USB gate for iPhone, Android and Harmony")
         try await disconnectedSamples()
         try await harmonyIdentity()
+        try await harmonyStream()
+        try await harmonyMove()
         try await channelLifecycle()
         let sample = LibimobiledeviceSource.parseBattery("BatteryCurrentCapacity: 81\nBatteryIsCharging: true")
         precondition(sample?.level == 81 && sample?.charging == true)
