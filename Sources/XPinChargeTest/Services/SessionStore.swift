@@ -7,6 +7,7 @@ struct HistoryEntry: Identifiable, Codable, Sendable {
     let startedAt: Date
     let durationSeconds: Double
     let sampleCount: Int
+    let canExport: Bool
     let deviceNames: String
     let filterNames: [String]
     var thermalNames: [String]?
@@ -23,6 +24,7 @@ struct HistoryEntry: Identifiable, Codable, Sendable {
         thermalNames = session.thermalNames
         durationSeconds = thermalNames == nil ? session.retainedDuration : session.durationSeconds
         sampleCount = session.retainedSamples.count + session.retainedPower.count
+        canExport = session.canExport
         var names: [String: String] = [:]
         // 结束前已断开的设备也应显示，因此从样本读取名称。
         for sample in session.samples where names[sample.deviceID] == nil {
@@ -225,25 +227,83 @@ final class SessionStore {
     func flushDraft() { drafts.sync {} }
 
     func loadDraft() -> TestSession? {
-        drafts.sync {
-            let decoder = JSONDecoder()
-            if let data = try? Data(contentsOf: journalURL) {
-                var last: TestSession?
-                var samples: [BatterySample] = []
-                var power: [PowerZSample] = []
-                for line in data.split(separator: 10) {
-                    // 异常退出可能截断最后一行，前面已写完的批次仍可恢复。
-                    guard let batch = try? decoder.decode(TestSession.self, from: line),
-                          last == nil || last?.id == batch.id else { break }
-                    samples.append(contentsOf: batch.samples)
-                    if let rows = batch.powerZ { power.append(contentsOf: rows) }
-                    last = batch
-                }
-                if let last { return last.withSamples(samples, power: power) }
-            }
-            guard let data = try? Data(contentsOf: draftURL) else { return nil }
-            return try? decoder.decode(TestSession.self, from: data)
+        try? inspectDraft().draft
+    }
+
+    // A crash can leave the journal after the complete session has been
+    // committed. Never offer that journal for restoration over the history.
+    func inspectDraft() throws -> (draft: TestSession?, backup: URL?) {
+        try drafts.sync {
+            guard let (draft, source) = readDraft() else { return (nil, nil) }
+            let file = directory.appendingPathComponent("\(draft.id).json")
+            lock.lock(); defer { lock.unlock() }
+            guard let saved = try? read(file, id: draft.id) else { return (draft, nil) }
+            let backup = try preserveDifference(draft, saved: saved)
+            try FileManager.default.removeItem(at: source)
+            if source == journalURL { journalStarted = false }
+            return (nil, backup)
         }
+    }
+
+    private func preserveDifference(_ draft: TestSession, saved: TestSession) throws -> URL? {
+        guard saved != draft else { return nil }
+        // History only indexes UUID filenames. Keep a complete, decodable
+        // copy of the intact batches, separate from the authoritative file.
+        let copy = directory.appendingPathComponent("草稿副本-\(draft.id)-\(UUID()).json")
+        try JSONEncoder().encode(draft).write(to: copy, options: .atomic)
+        return copy
+    }
+
+    enum Restoration {
+        case restored
+        case alreadySaved(backup: URL?)
+    }
+
+    func restoreDraft(_ draft: TestSession) async throws -> Restoration {
+        try await Task.detached(priority: .utility) { [self] in
+            try commitDraft(draft)
+        }.value
+    }
+
+    private func commitDraft(_ draft: TestSession) throws -> Restoration {
+        let file = directory.appendingPathComponent("\(draft.id).json")
+        let staging = directory.appendingPathComponent(".restore-\(UUID())")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: staging) }
+        try JSONEncoder().encode(draft).write(to: staging)
+        let entry = HistoryEntry(draft)
+        lock.lock(); defer { lock.unlock() }
+        do {
+            // Publish the complete file only if the name is still free.
+            // Another save may have finished while the alert was open.
+            try fm.linkItem(at: staging, to: file)
+        } catch CocoaError.fileWriteFileExists {
+            let saved = try read(file, id: draft.id)
+            return .alreadySaved(backup: try preserveDifference(draft, saved: saved))
+        }
+        cache(entry, for: file)
+        return .restored
+    }
+
+    private func readDraft() -> (TestSession, URL)? {
+        let decoder = JSONDecoder()
+        if let data = try? Data(contentsOf: journalURL) {
+            var last: TestSession?
+            var samples: [BatterySample] = []
+            var power: [PowerZSample] = []
+            for line in data.split(separator: 10) {
+                // 异常退出可能截断最后一行，前面已写完的批次仍可恢复。
+                guard let batch = try? decoder.decode(TestSession.self, from: line),
+                      last == nil || last?.id == batch.id else { break }
+                samples.append(contentsOf: batch.samples)
+                if let rows = batch.powerZ { power.append(contentsOf: rows) }
+                last = batch
+            }
+            if let last { return (last.withSamples(samples, power: power), journalURL) }
+        }
+        guard let data = try? Data(contentsOf: draftURL),
+              let session = try? decoder.decode(TestSession.self, from: data) else { return nil }
+        return (session, draftURL)
     }
 
     func clearDraft() {

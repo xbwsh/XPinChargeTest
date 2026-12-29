@@ -214,11 +214,13 @@ struct ADB: Sendable, AndroidLink {
                 for index in indices[start...].prefix(4) {
                     let device = result[index]
                     group.addTask {
-                        if !(verifyWireless && device.isWireless), let cached = await identityCache.get(device) {
+                        // A public daemon may recycle an address and ID after restart.
+                        let cacheable = !device.isWireless || device.adbSessionID != nil
+                        if cacheable, !(verifyWireless && device.isWireless), let cached = await identityCache.get(device) {
                             return (index, cached)
                         }
                         let identity = await pinned(to: device).lookupIdentity(device: device.id)
-                        await identityCache.store(identity, for: device)
+                        if cacheable { await identityCache.store(identity, for: device) }
                         return (index, identity)
                     }
                 }
@@ -453,6 +455,13 @@ struct ADB: Sendable, AndroidLink {
 
     func shell(_ device: String, _ command: String, timeout: Double = 4) async throws -> String {
         try await run(selector(device) + ["shell", command], timeout: timeout)
+    }
+
+    func battery(_ phone: TestDevice) async throws -> String {
+        let client = pinned(to: phone)
+        return try await Self.verifiedRead("dumpsys battery", serial: phone.hardwareSerial) {
+            try await client.shell(phone.id, $0, timeout: 3)
+        }
     }
 
     private func run(_ arguments: [String], timeout: Double = 6, input: URL? = nil,

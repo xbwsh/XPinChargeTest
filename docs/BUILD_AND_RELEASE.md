@@ -2,14 +2,14 @@
 
 目标为 Apple Silicon、macOS 13 及以上。开发机需要 Xcode 或 Command Line Tools、Rust stable（支持 edition 2024）、Cargo。构建 HDC 还需 Perl、Make 与网络，脚本固定源归档摘要并缓存构建结果。签名使用 OpenSSL 3。最终用户无需安装这些工具。
 
-将 XPinCore v0.0.9 置于同级目录，在工程根目录执行以下命令。正式打包需要核心库的 Git 标签与 VERSION 一致且工作区干净。
+将 XPinCore v0.0.10 置于同级目录，在工程根目录执行以下命令。正式打包需要核心库的 Git 标签与 VERSION 一致且工作区干净。
 
 ```bash
 ./scripts/build-app.sh
 ./scripts/test.sh
 ./scripts/package-release.sh
 ./scripts/check-update.sh
-./scripts/publish-gitee.sh 0.0.10 --check
+./scripts/publish-gitee.sh 0.0.11 --check
 ```
 
 - `./scripts/build-app.sh --dev` 构建调试版并自动同步到 `/Applications/XPin ChargeTest.app`，同时保留 `dist/` 中的应用和调试符号。同步失败时命令返回错误，已有同名正式版时会停止。应用正在运行时，完成测试后重新打开即可。
@@ -29,8 +29,8 @@
 以下命令会对外发布，只在准备好发布时执行。GitHub 需要 gh 登录且远端已有对应标签。Gitee 使用独立的 GITEE_TOKEN 或 ~/.config/xpinchargetest/gitee-token。
 
 ```bash
-./scripts/publish-github.sh 0.0.10 --publish "充电测试更新说明"
-./scripts/publish-gitee.sh 0.0.10 "充电测试更新说明" --attach
+./scripts/publish-github.sh 0.0.11 --publish "充电测试更新说明"
+./scripts/publish-gitee.sh 0.0.11 "充电测试更新说明" --attach
 ```
 
 双平台发布时先发 GitHub，最后运行 Gitee 发布脚本并带上 `--attach`。确认附件齐全后，脚本会从当前源码构建本应用的开发版并同步到 `/Applications`，保留 `dist/` 下的正式版。离线校验、仅创建发布页或上传失败均不会触发同步。仅发 GitHub 或同步失败时，可单独运行 `./scripts/build-app.sh --sync-dev`。已运行的应用重新打开后生效。

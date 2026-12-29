@@ -11,7 +11,7 @@ enum RunState: String {
 }
 
 /// 一次完整测试，可持久化、可再次导出
-struct TestSession: Codable, Identifiable {
+struct TestSession: Codable, Identifiable, Equatable {
     let id: UUID
     let startedAt: Date
     let endedAt: Date

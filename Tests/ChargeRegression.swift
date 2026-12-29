@@ -3,6 +3,111 @@ import XPinCore
 
 @main
 struct ChargeRegression {
+    @MainActor
+    static func androidReaderIdentity() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let tool = folder.appendingPathComponent("adb")
+        let script = #"""
+        #!/bin/bash
+        set -eu
+        cd "$(dirname "$0")"
+        read address transport serial level < phone
+        if [[ "$1" == devices ]]; then
+            echo "$address device model:Test transport_id:$transport"
+        elif [[ "$1" == -t && "$2" == "$transport" && "$3" == shell ]]; then
+            if [[ "$4" == *getprop*ro.serialno* ]]; then echo "XPIN_SERIAL=$serial"; fi
+            if [[ "$4" == *'dumpsys battery'* ]]; then echo "level: $level"; fi
+        else
+            exit 1
+        fi
+        """#
+        try script.write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        let key = "192.0.2.1:5555"
+        func phone(_ serial: String, _ transport: Int, _ level: Int, address: String = "192.0.2.1:5555") throws {
+            try "\(address) \(transport) \(serial) \(level)\n".write(to: folder.appendingPathComponent("phone"),
+                                                                      atomically: true, encoding: .utf8)
+        }
+        let source = WirelessSource("adb")
+        let store = SessionStore(directory: folder.appendingPathComponent("sessions"))
+        let monitor = try fixtureMeter(in: folder)
+        defer { monitor.retain([]) }
+        let meter = try await monitor.discover()[0]
+        let engine = SamplingEngine(sources: [source], store: store, powerZ: monitor)
+        let adb = ADB(executable: tool)
+        let links = PairingSession(helper: URL(fileURLWithPath: "/usr/bin/false"),
+                                   store: WirelessHistoryStore(directory: folder), adb: adb, hdc: nil)
+        func manual() async throws -> TestDevice {
+            let found = try await links.manual(platform: .android, address: key, code: nil)
+            return try await links.wireless(found)
+        }
+        try phone("first", 2, 15)
+        let original = try await manual()
+        try await links.attach(original, engine: engine)
+        try engine.bindPowerZ(meter, to: key)
+        try await links.begin(engine)
+        let session = engine.resetTarget
+        for _ in 0..<60 where engine.samples.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        precondition(engine.samples.first?.batteryLevel == 15)
+
+        // A new public daemon reused the same transport number. No manual reconnect.
+        try phone("second", 2, 88, address: "192.0.2.2:5555")
+        for _ in 0..<60 where engine.samples.last?.isStale != true { try await Task.sleep(for: .milliseconds(50)) }
+        precondition(engine.samples.last?.isStale == true)
+        try phone("second", 2, 88)
+        let rescanned = try await adb.devices()
+        precondition(rescanned.first?.hardwareSerial == "second")
+        let reading = await source.refreshDevice(key)
+        precondition(reading?.batteryLevel == -1)
+        await links.search()
+        do { try await links.reconnect(key, engine: engine); fatalError("trusted a reused transport ID") }
+        catch CommandError.failed { }
+
+        // Even a new transport and two successful identity lookups cannot give
+        // another phone the original key, including via a stale disconnect action.
+        try phone("second", 7, 88)
+        let replacement = try await manual()
+        precondition(replacement.hardwareSerial == "second" && replacement.transportID == 7)
+        for _ in 0..<2 {
+            do { try await links.attach(replacement, engine: engine); fatalError("replaced recording device") }
+            catch CommandError.failed { }
+            do { try await links.disconnect(replacement, engine: engine); fatalError("released recording key") }
+            catch CommandError.failed { }
+            precondition(links.active[key] == original && source.isActive(key) && engine.resetTarget == session)
+            precondition(monitor.live[key]?.meter == meter && monitor.live.count == 1)
+            if engine.state == .running { engine.pause() }
+        }
+        // The original phone may return on a new transport and resume the same session.
+        try phone("first", 8, 16)
+        try await links.begin(engine)
+        let watch = Task { await links.watch(engine) }
+        for _ in 0..<140 where engine.samples.last?.batteryLevel != 16 { try await Task.sleep(for: .milliseconds(50)) }
+        watch.cancel()
+        await watch.value
+        precondition(links.active[key]?.transportID == 8 && links.active[key]?.hardwareSerial == "first")
+        precondition(engine.samples.last?.batteryLevel == 16)
+        engine.pause()
+        try phone("second", 8, 88)
+        let afterRecovery = await source.refreshDevice(key)
+        precondition(afterRecovery?.batteryLevel == -1)
+        let result = engine.stop()!
+        precondition(result.id == session && result.deviceIDs == [key])
+        precondition(result.samples.last?.batteryLevel == 16 && !result.samples.contains { $0.batteryLevel == 88 })
+        precondition(result.hasPowerZ && result.powerZ!.allSatisfy { $0.deviceID == key && $0.port == meter.port })
+        _ = try store.save(result).get()
+        let reopened = try await store.load(result.id)
+        precondition(reopened.samples == result.samples && reopened.powerZ == result.powerZ)
+        let payload = try CSVExporter.shared.devicePayload(reopened, deviceID: key).get()
+        precondition(Set(payload.session.samples.map(\.batteryLevel)) == [15, 16])
+        let runs = try await result.analysisRuns()
+        precondition(runs.count == 1 && runs[0].traces[.level]?.contains { $0.value == 88 } == false)
+        await links.close()
+        store.flushDraft()
+        print("PASS Android per-read identity, same-key replacement refused, pause and verified recovery")
+    }
+
     static func channelLifecycle() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -419,6 +524,71 @@ struct ChargeRegression {
         print("PASS USB attach, start, replug pause, blocked resume and wireless recovery")
     }
 
+    static func draftConflicts(_ full: TestSession) async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        let store = SessionStore(directory: folder)
+        let journal = folder.appendingPathComponent("draft.jsonl")
+        let legacy = folder.appendingPathComponent("draft.json")
+        let prefix = TestSession(id: full.id, startedAt: full.startedAt, endedAt: full.endedAt,
+                                 durationSeconds: 0.5, sourceID: full.sourceID, deviceIDs: full.deviceIDs,
+                                 samples: Array(full.samples.prefix(2)))
+        func truncated() throws {
+            var data = try JSONEncoder().encode(prefix)
+            data.append(contentsOf: "\n{\"id\":".utf8)
+            try data.write(to: journal)
+        }
+        // A crash before the final save still recovers complete batches.
+        try truncated()
+        let offered = store.loadDraft()!
+        precondition(offered == prefix && full.samples.count == 5)
+        guard case .restored = try await store.restoreDraft(offered) else { fatalError("not restored") }
+        let identical = try store.inspectDraft()
+        precondition(identical.draft == nil && identical.backup == nil && !fm.fileExists(atPath: journal.path))
+        let restored = try await store.load(full.id)
+        precondition(restored == prefix)
+
+        // A regular save/edit can replace an existing file. A recovery cannot.
+        let file = try store.save(full).get()
+        let original = try Data(contentsOf: file)
+        try truncated()
+        let check = try store.inspectDraft()
+        precondition(check.draft == nil && !fm.fileExists(atPath: journal.path))
+        let backup = try JSONDecoder().decode(TestSession.self, from: Data(contentsOf: check.backup!))
+        precondition(backup == prefix)
+        try original.write(to: legacy)
+        precondition(store.loadDraft() == nil && !fm.fileExists(atPath: legacy.path))
+        let entries = await store.loadHistory()
+        precondition(entries.count == 1 && entries[0].sampleCount == 5)
+
+        // Simulate a final save between presenting the recovery prompt and accepting it.
+        try store.delete(full.id)
+        try truncated()
+        let pending = store.loadDraft()!
+        _ = try SessionStore(directory: folder).save(full).get()
+        let before = try Data(contentsOf: file)
+        guard case .alreadySaved(let copy) = try await store.restoreDraft(pending), copy != nil else {
+            fatalError("late save was not protected")
+        }
+        let after = try Data(contentsOf: file)
+        precondition(before == after)
+        let retained = try await store.load(full.id)
+        precondition(retained == full)
+
+        // A broken file must neither hide the draft nor be overwritten by it.
+        let corrupt = Data("damaged".utf8)
+        try corrupt.write(to: file)
+        precondition(store.loadDraft() == prefix)
+        do {
+            _ = try await store.restoreDraft(prefix)
+            fatalError("unreadable history overwritten")
+        } catch is DecodingError {}
+        let unchanged = try Data(contentsOf: file)
+        precondition(unchanged == corrupt && store.loadDraft() == prefix)
+        print("PASS draft recovery, truncated journal, identical, conflicting, late and damaged history")
+    }
+
     static func fullHistory(_ sample: TestSession) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -456,6 +626,67 @@ struct ChargeRegression {
         let remaining = await store.loadHistory()
         precondition(remaining.count == 23 && !FileManager.default.fileExists(atPath: cache.path))
         print("PASS 24 records, legacy index, lazy open, export, cache rebuild and deletion")
+    }
+
+    @MainActor
+    static func validExports(_ session: TestSession) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = SessionStore(directory: folder)
+        let output = folder.appendingPathComponent("charge.csv")
+        let csv = CSVExporter.shared
+        let stale = BatterySample(id: UUID(), index: 0, timestamp: session.startedAt, elapsedSeconds: 0,
+                                  deviceID: "a", deviceName: "离线", batteryLevel: 42, chargingState: .unknown,
+                                  acPowered: false, deviceLastUpdate: nil, dataAgeSeconds: 9, isStale: true, sourceID: "adb")
+        func recording(_ rows: [BatterySample], _ ids: [String]) -> TestSession {
+            TestSession(id: UUID(), startedAt: session.startedAt, endedAt: session.endedAt, durationSeconds: 1,
+                        sourceID: "adb", deviceIDs: ids, samples: rows)
+        }
+        let invalid = [stale, session.samples.first { $0.batteryLevel == -1 }!]
+        let empty = recording(invalid, ["a"])
+        precondition(empty.hasReadings && !empty.canExport && !HistoryEntry(empty).canExport)
+        _ = try store.save(empty).get()
+        // Previously cached headers only counted rows, including stale ones.
+        let cache = folder.appendingPathComponent(".\(empty.id).json.summary-v1")
+        var old = try JSONSerialization.jsonObject(with: Data(contentsOf: cache)) as! [String: Any]
+        var entry = old["entry"] as! [String: Any]
+        entry.removeValue(forKey: "canExport")
+        old["entry"] = entry
+        try JSONSerialization.data(withJSONObject: old).write(to: cache)
+        let history = await store.loadHistory()
+        precondition(history.first?.canExport == false)
+        do {
+            _ = try csv.devicePayload(empty, deviceID: "a").get()
+            fatalError("no readings")
+        } catch CSVExportError.noData {}
+        do {
+            try await csv.exportDevices(empty, destination: { _ in fatalError("opened empty panel") },
+                                        writing: { _ in fatalError("empty write") },
+                                        saved: { _,_,_,_ in fatalError("empty progress") })
+            fatalError("accepted stale-only session")
+        } catch CSVExportError.noData {}
+        precondition(!FileManager.default.fileExists(atPath: output.path))
+        try Data("original".utf8).write(to: output)
+        do {
+            try await csv.writeAsync(CSVExportPayload(session: empty, fileName: "empty", message: ""), to: output)
+            fatalError("BOM-only file")
+        } catch CSVExportError.noData {}
+        let unchanged = try Data(contentsOf: output)
+        precondition(unchanged == Data("original".utf8))
+        let good = session.samples.first { $0.deviceID == "b" }!
+        let mixed = recording(invalid + [good], ["a", "b"])
+        precondition(mixed.canExport && HistoryEntry(mixed).canExport)
+        var saved = 0
+        let skipped = try await csv.exportDevices(mixed, destination: {
+            precondition($0.session.samples == [good])
+            return output
+        }, writing: { _ in }, saved: { index, total, name, _ in
+            precondition(index == 0 && total == 1 && name == good.deviceName)
+            saved += 1
+        })
+        let file = try String(contentsOf: output, encoding: .utf8)
+        precondition(skipped == ["离线"] && saved == 1 && file.hasSuffix(",90\r\n"))
+        print("PASS stale-only CSV rejection, history eligibility, mixed-device progress and BOM guard")
     }
 
     @MainActor
@@ -620,6 +851,7 @@ struct ChargeRegression {
 
     static func main() async throws {
         try await powerZRegression()
+        try await androidReaderIdentity()
         try await independentReaders()
         try await resetLifecycle()
         try await usbLifecycle()
@@ -725,7 +957,9 @@ struct ChargeRegression {
         precondition(BatteryCurveScale([charts[1]]).ticks != comparison.ticks)
         precondition(charts[0].readings.map(\.sample.batteryLevel) == [23, 24])
         precondition(charts[1].plotted.count == 1 && charts[1].nearest(to: 1)?.batteryLevel == 90)
+        try await draftConflicts(session)
         try await fullHistory(session)
+        try await validExports(session)
         try await cancelExport(session)
         let twins = ["a", "b"].map { key in
             BatterySample(id: UUID(), index: 1, timestamp: now, elapsedSeconds: 1,

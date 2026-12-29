@@ -111,8 +111,8 @@ extension TestSession {
     func duration(for id: String) -> Double { timeline.duration(durationSeconds, for: id) }
 
     var canExport: Bool {
-        guard let edits else { return hasReadings }
-        return samples.contains(where: { edits.retained($0) != nil }) ||
+        guard let edits else { return hasPowerZ || samples.contains(where: \.hasValidLevel) }
+        return samples.contains(where: { $0.hasValidLevel && edits.retained($0) != nil }) ||
             powerZ?.contains(where: { edits.retained($0) != nil }) == true
     }
 

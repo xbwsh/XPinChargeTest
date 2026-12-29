@@ -2,10 +2,7 @@ import Foundation
 import XPinCore
 
 extension ChargeRegression {
-    @MainActor static func powerZRegression() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = SessionStore(directory: folder)
+    @MainActor static func fixtureMeter(in folder: URL) throws -> PowerZMonitor {
         let helper = folder.appendingPathComponent("powerz-test")
         let script = #"""
         #!/bin/bash
@@ -23,7 +20,14 @@ extension ChargeRegression {
         """#
         try script.write(to: helper, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
-        let monitor = PowerZMonitor(helper: helper)
+        return PowerZMonitor(helper: helper)
+    }
+
+    @MainActor static func powerZRegression() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = SessionStore(directory: folder)
+        let monitor = try fixtureMeter(in: folder)
         let meters = try await monitor.discover()
         precondition(meters.map(\.id) == ["100", "101"])
         let engine = SamplingEngine(sources: [], store: store, powerZ: monitor)
@@ -93,6 +97,7 @@ extension ChargeRegression {
         precondition(loaded.powerZ == session.powerZ)
         let payload = try CSVExporter.shared.devicePayload(loaded, deviceID: "a").get()
         precondition(payload.session.powerZ?.count == lost && payload.session.samples.isEmpty)
+        precondition(loaded.canExport && payload.session.canExport && HistoryEntry(loaded).canExport)
         let csv = CSVExporter.shared.csvText(for: payload.session)
         let records = csv.split(whereSeparator: \.isNewline)
         precondition(records.count == lost + 1 && !csv.contains("USB 1.2"))
@@ -105,7 +110,56 @@ extension ChargeRegression {
         precondition(monitor.trace(for: "a").rows == session.powerZ?.filter { $0.deviceID == "a" })
         print("PASS POWER-Z explicit one-to-one binding, reset, pause, loss isolation, draft, export and restore")
         try powerZMeasurements(store: store)
+        try await meterRoundTrips(folder)
         try await timelineRegression(store)
+    }
+
+    @MainActor private static func meterRoundTrips(_ folder: URL) async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let reading = PowerZReading("5000000 1000000 5000000 1000000")!
+        func row(_ seconds: Double, _ segment: Int = 1, port: String = "A", wall: Double? = nil,
+                 legacy: Bool = false) -> PowerZSample {
+            PowerZSample(deviceID: "a", port: port, segment: segment,
+                         timestamp: start.addingTimeInterval(wall ?? seconds), elapsedSeconds: seconds,
+                         reading: reading, intervalMS: legacy ? nil : 1000)
+        }
+        func verify(_ rows: [PowerZSample], seconds: Double, segments: [Int]) async throws {
+            let duration = rows.last!.elapsedSeconds
+            let session = TestSession(id: UUID(), startedAt: start, endedAt: start.addingTimeInterval(duration),
+                                      durationSeconds: duration, sourceID: "multi", deviceIDs: ["a"],
+                                      samples: [], powerZ: rows)
+            let expected = PowerZTrace(rows).summary
+            precondition(abs(expected.measuredSeconds - seconds) < 1e-8)
+            let output = folder.appendingPathComponent("meter-\(session.id).csv")
+            var saved = 0
+            let skipped = try await CSVExporter.shared.exportDevices(session, destination: { _ in output },
+                writing: { _ in }, saved: { i,n,_,_ in precondition(i == 0 && n == 1); saved += 1 })
+            precondition(saved == 1 && skipped.isEmpty && session.powerZ == rows)
+            let text = try String(contentsOf: output, encoding: .utf8)
+            let ids = text.split(whereSeparator: \.isNewline).dropFirst().map {
+                Int($0.split(separator: ",", omittingEmptySubsequences: false)[9])!
+            }
+            precondition(ids == segments)
+            let native = try await session.analysisRuns()[0]
+            let imported = try AnalysisImport.read(output, kind: .charging)
+            for result in [native, imported] {
+                let stats = AnalysisSummary(result).stats[.usbPower]!
+                precondition(abs(stats.measuredSeconds - seconds) < 1e-8)
+                precondition(abs(stats.wattHours! - expected.wattHours!) < 1e-10)
+                precondition(stats.gaps == segments.last! - 1)
+                precondition(result.traces[.voltage]?.map(\.link) == result.traces[.usbPower]?.map(\.link))
+                precondition(result.traces[.current]?.map(\.link) == result.traces[.usbPower]?.map(\.link))
+            }
+        }
+        try await verify([0, 0.1, 0.4, 0.7, 0.8].map { row($0, legacy: true) },
+                         seconds: 0.2, segments: [1,1,2,3,3])
+        try await verify([row(0),row(1),row(2),row(3,2),row(4,2,port:"B"),row(5,2,port:"B")],
+                         seconds: 3, segments: [1,1,1,2,3,3])
+        try await verify([row(0),row(1),row(2,wall:12),row(3,wall:13),row(5,wall:15)],
+                         seconds: 2, segments: [1,1,2,2,3])
+        try await verify([row(0,legacy:true),row(0.1,legacy:true),row(0.2,legacy:true),row(0.3),row(1.3)],
+                         seconds: 1.2, segments: [1,1,1,2,2])
+        print("PASS meter-only CSV round trips preserve 10 Hz loss, 1 Hz, pause, port, clock and cadence boundaries")
     }
 
     private static func powerZMeasurements(store: SessionStore) throws {
@@ -220,6 +274,14 @@ extension ChargeRegression {
         let a = meter.filter { $0.deviceID == "a" }
         let b = meter.filter { $0.deviceID == "b" }
         let cut = ChargeCut(a[2...4], in: a)!
+        let stale = BatterySample(id: UUID(), index: 0, timestamp: start, elapsedSeconds: 0, deviceID: "a",
+                                  deviceName: "A", batteryLevel: -1, chargingState: .unknown, acPowered: false,
+                                  deviceLastUpdate: nil, dataAgeSeconds: nil, isStale: true, sourceID: "adb")
+        let isolated = TestSession(id: UUID(), startedAt: start, endedAt: original.endedAt, durationSeconds: 8,
+                                   sourceID: "adb", deviceIDs: ["a"], samples: [stale, battery[6]], powerZ: [a[3]])
+        let onlyStale = isolated.applying(.remove(cut), to: "a")!
+        precondition(isolated.canExport && onlyStale.retainedSamples == [stale] && !onlyStale.canExport)
+        precondition(!HistoryEntry(onlyStale).canExport && onlyStale.applying(.undo, to: "a")?.canExport == true)
         precondition(cut.start == 2 && cut.end == 5)
         precondition(original.applying(.remove(cut), to: "b") == nil)
         let edited = original.applying(.remove(cut), to: "a")!

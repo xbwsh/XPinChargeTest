@@ -522,10 +522,9 @@ final class PairingSession: ObservableObject {
                 link.accepts($0, session: $0.adbSessionID, transport: $0.transportID)
             }), target.transportID != device.transportID, token == revision,
                 engine.state == .running, !Task.isCancelled else { continue }
-            let pinned = adb.pinned(to: target)
             do {
                 try await source.attach(target, replacing: device) {
-                    try await pinned.shell(target.id, "dumpsys battery", timeout: 3)
+                    try await adb.battery(target)
                 }
                 if active[key] == device { active[key] = target }
             } catch { continue }
@@ -642,6 +641,13 @@ final class PairingSession: ObservableObject {
               !active.values.contains(where: { ($0.key == d.key || $0.samePhone(as: d)) && $0.rowID != d.rowID }) else {
             throw CommandError.failed("请选择尚未监控的 Wi-Fi 设备。")
         }
+        // Android keys are endpoints. Reuse the reader, meter and timeline only
+        // when reconnecting the same physical phone, including while paused.
+        if d.platform == .android, let prior = active[d.key] {
+            guard let serial = prior.hardwareSerial, serial == d.hardwareSerial else {
+                throw CommandError.failed("此地址已绑定另一台手机。请先结束原设备的测试并断开连接。")
+            }
+        }
         revision += 1
         busy = true
         defer { busy = false }
@@ -673,9 +679,8 @@ final class PairingSession: ObservableObject {
             }
         } else if let wireless = dataSource as? WirelessSource, d.platform == .android, let adb {
             held = try DeviceLease.reading(d.physicalID, endpoint: ADB.hostPart(d.id))
-            let pinned = adb.pinned(to: d)
             try await wireless.attach(d) {
-                try await pinned.shell(d.id, "dumpsys battery", timeout: 3)
+                try await adb.battery(d)
             }
         } else if let wireless = dataSource as? WirelessSource, let hdc, d.platform == .harmonyOS {
             let serial: String
@@ -764,8 +769,7 @@ final class PairingSession: ObservableObject {
         } else {
             target = try await manual(platform: old.platform, address: key, code: nil)
         }
-        guard (old.hardwareSerial != nil && old.hardwareSerial == target.hardwareSerial) ||
-              (old.transportID != nil && old.transportID == target.transportID && old.adbSessionID == target.adbSessionID) else {
+        guard let serial = old.hardwareSerial, serial == target.hardwareSerial else {
             throw CommandError.failed("设备身份不符，请重新查找。")
         }
         try await attach(target, engine: engine)
@@ -777,7 +781,7 @@ final class PairingSession: ObservableObject {
         busy = true
         defer { busy = false }
         guard !((engine.state == .running || engine.state == .paused) &&
-                active.values.contains(where: { $0.samePhone(as: d) })) else {
+                (active[d.key] != nil || active.values.contains(where: { $0.samePhone(as: d) }))) else {
             throw CommandError.failed("请先结束这台设备的测试，再断开连接。")
         }
         disconnecting = d.rowID

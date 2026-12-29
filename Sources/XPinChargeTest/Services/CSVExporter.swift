@@ -32,7 +32,6 @@ final class CSVExporter {
                        groupedPower: [PowerZSample]? = nil) -> Result<CSVExportPayload, Error> {
         let samples = groupedSamples ?? session.retainedSamples.filter { $0.deviceID == deviceID }
         let power = groupedPower ?? session.retainedPower.filter { $0.deviceID == deviceID }
-        guard !samples.isEmpty || !power.isEmpty else { return .failure(CSVExportError.noData) }
 
         // 兼容曾把缓存当作有效值的旧记录。只跳过同一设备重复的采集时间戳。
         var previous: Date?
@@ -42,6 +41,7 @@ final class CSVExporter {
             defer { previous = update }
             return previous != update
         }
+        guard !valid.isEmpty || !power.isEmpty else { return .failure(CSVExportError.noData) }
         let startLevel = valid.first?.batteryLevel
         let endLevel = valid.last?.batteryLevel
         let deviceName = samples.first?.deviceName ?? deviceID
@@ -76,18 +76,28 @@ final class CSVExporter {
     }
 
     /// 取消任一保存面板即结束本批次。只有写入成功的设备才会更新导出记录。
+    /// 返回没有有效电量或电表数据、已跳过的设备名。
     @MainActor
+    @discardableResult
     func exportDevices(_ session: TestSession,
                        destination: ((CSVExportPayload) -> URL?)? = nil,
                        writing: (String?) -> Void,
-                       saved: (Int, Int, String, URL) -> Void) async throws {
-        let (grouped, metered) = await Task.detached(priority: .userInitiated) {
-            (Dictionary(grouping: session.retainedSamples, by: \.deviceID),
-             Dictionary(grouping: session.retainedPower, by: \.deviceID))
+                       saved: (Int, Int, String, URL) -> Void) async throws -> [String] {
+        let (grouped, metered, ids, skipped) = await Task.detached(priority: .userInitiated) {
+            let grouped = Dictionary(grouping: session.retainedSamples, by: \.deviceID)
+            let metered = Dictionary(grouping: session.retainedPower, by: \.deviceID)
+            let recorded = Set(grouped.keys).union(metered.keys)
+            let ordered = session.deviceIDs + recorded.subtracting(session.deviceIDs).sorted()
+            var ids: [String] = [], skipped: [String] = []
+            for id in ordered {
+                if metered[id] != nil || grouped[id]?.contains(where: \.hasValidLevel) == true {
+                    ids.append(id)
+                } else {
+                    skipped.append(grouped[id]?.first?.deviceName ?? id)
+                }
+            }
+            return (grouped, metered, ids, skipped)
         }.value
-        let recorded = Set(grouped.keys).union(metered.keys)
-        let ids = session.deviceIDs.filter { recorded.contains($0) }
-            + recorded.subtracting(session.deviceIDs).sorted()
         guard !ids.isEmpty else { throw CSVExportError.noData }
         var names = Set<String>()
         var destinations = Set<String>()
@@ -118,15 +128,15 @@ final class CSVExporter {
             try await writeAsync(payload, to: url)
             saved(index, ids.count, name, url)
         }
+        return skipped
     }
 
     /// 后台计算 CSV 文本并写入磁盘
     func writeAsync(_ payload: CSVExportPayload, to url: URL) async throws {
-        let csv = await Task.detached(priority: .userInitiated) { [self] in
-            "\u{FEFF}" + csvText(for: payload.session)
-        }.value
-        try await Task.detached(priority: .userInitiated) {
-            try csv.write(to: url, atomically: true, encoding: .utf8)
+        try await Task.detached(priority: .userInitiated) { [self] in
+            let csv = csvText(for: payload.session)
+            guard !csv.isEmpty else { throw CSVExportError.noData }
+            try ("\u{FEFF}" + csv).write(to: url, atomically: true, encoding: .utf8)
         }.value
     }
 
@@ -184,12 +194,18 @@ final class CSVExporter {
             func number(_ value: Double) -> String { String(format: "%.6f", locale: locale, value) }
             var result = "时间,测试用时_s,电量_%,USB电压_V,USB电流_A,USB功率_W,仪表平均电压_V,仪表平均电流_A,原上位机功率_W,采样段,USB端口\r\n"
             var index = 0
+            var previous: PowerZSample?
+            var segment = 0
             func emit(_ item: PowerZSample) {
+                // Export actual integration boundaries, including missed
+                // legacy 10 Hz ticks within a single recorded segment.
+                if previous.map({ item.contiguous(after: $0) }) != true { segment += 1 }
+                previous = item
                 let r = item.reading
                 result += [formatter.string(from: item.timestamp), number(item.elapsedSeconds), "",
                            number(r.volts), number(r.amps), number(r.watts),
                            number(Double(r.averageMicrovolts) / 1e6), number(Double(r.averageMicroamps) / 1e6),
-                           number(r.meterWatts), String(item.segment), "USB " + item.port]
+                           number(r.meterWatts), String(segment), "USB " + item.port]
                     .joined(separator: ",") + "\r\n"
             }
             for sample in session.retainedSamples where sample.hasValidLevel {

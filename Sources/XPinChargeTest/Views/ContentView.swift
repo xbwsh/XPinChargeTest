@@ -31,6 +31,7 @@ struct ContentView: View {
     @ChargeState private var loadingDraft = true
     @ChargeState private var isSaving = false
     @ChargeState private var completedSession: TestSession?
+    @ChargeState private var unsavedDraftID: UUID?
     private var handlingFiles: Bool { isSaving || isExporting }
     @ChargeState private var focusedDevice: String?
     @ChargeState private var focusRequest = 0
@@ -150,10 +151,17 @@ struct ContentView: View {
             async let history = SessionStore.shared.loadHistory()
             await engine.refreshOnce()
             // 若上次测试未正常结束，提示恢复草稿数据
-            let savedDraft = await Task.detached(priority: .utility) { SessionStore.shared.loadDraft() }.value
+            let check = await Task.detached(priority: .utility) { try SessionStore.shared.inspectDraft() }.result
             sessions = await history
             loadingDraft = false
-            if let draft = savedDraft, draft.hasReadings || SessionStore.shared.thermal(draft.id) != nil {
+            let result: (draft: TestSession?, backup: URL?)
+            do { result = try check.get() }
+            catch {
+                notify("无法整理草稿，原记录已保留。\n\(error.localizedDescription)")
+                return
+            }
+            if let backup = result.backup { reportDraftCopy(backup) }
+            if let draft = result.draft, draft.hasReadings || SessionStore.shared.thermal(draft.id) != nil {
                 alertRoute = .draft(draft)
 #if DEBUG
                 if ProcessInfo.processInfo.environment["XPINCHARGETEST_AUTOTEST_RESTORE"] == "1" {
@@ -350,6 +358,7 @@ struct ContentView: View {
     }
 
     private func exportStatus(_ entry: HistoryEntry) -> SidebarExport {
+        guard entry.canExport else { return .pending }
         guard let progress = csvProgress[entry.id.uuidString] else { return .unknown }
         if progress.isEmpty { return .pending }
         return progress == [-1] ? .exported : .partial
@@ -437,7 +446,7 @@ struct ContentView: View {
             previewID = viewedSession?.id == entry.id ? nil : entry.id
         }) {
             RecordActions(format: "CSV", context: entry.deviceNames + " · " + entry.startedAt.formatted(),
-                          canExport: entry.sampleCount > 0, export: { exportRecord(entry) }) {
+                          canExport: entry.canExport, export: { exportRecord(entry) }) {
                 pendingDeletion = entry.id
             }
             .disabled(recordBusy)
@@ -568,6 +577,10 @@ struct ContentView: View {
     }
 #endif
 
+    private func reportDraftCopy(_ url: URL) {
+        notify("这次测试已保存。内容不同的草稿已另存为副本，原记录未改动。\n\(url.path)")
+    }
+
     /// 恢复异常退出前的草稿：写入历史记录并载入样本供查看/导出
     private func restoreDraft(_ session: TestSession) {
         // 编码/写盘放到后台，避免大会话草稿阻塞主线程
@@ -577,19 +590,28 @@ struct ContentView: View {
                 isSaving = false
                 CaptureBackground.shared.update(.idle)
             }
-            switch await SessionStore.shared.saveAsync(session) {
-            case .success:
-                saveProgress(session.id, [])
+            do {
+                let result = try await SessionStore.shared.restoreDraft(session)
                 SessionStore.shared.clearDraft()
-            case .failure(let error):
-                notify("草稿保存失败，请先导出 CSV。\n\(error.localizedDescription)")
-                return
+                sessions = await SessionStore.shared.loadHistory()
+                switch result {
+                case .alreadySaved(let backup):
+                    if let backup { reportDraftCopy(backup) }
+                    else { showToast("这次测试已保存，可在测试记录中查看") }
+                    return
+                case .restored:
+                    saveProgress(session.id, [])
+                    showToast("已恢复上次的测试数据（可在侧栏「测试记录」中重新导出）", icon: "checkmark.circle.fill", duration: 3)
+                }
+            } catch {
+                // Allow CSV rescue, but never edit an unreadable history
+                // file or mark it as exported through the in-memory draft.
+                unsavedDraftID = session.id
+                notify("草稿和原文件已保留，请先导出 CSV。\n\(error.localizedDescription)")
             }
-            sessions = await SessionStore.shared.loadHistory()
+            completedSession = session
+            engine.restore(session)
         }
-        completedSession = session
-        engine.restore(session)
-        showToast("已恢复上次的测试数据（可在侧栏「测试记录」中重新导出）", icon: "checkmark.circle.fill", duration: 3)
     }
 
     private func showToast(_ text: String, icon: String = "info.circle.fill", duration: Double = 2.5, loading: Bool = false) {
@@ -735,6 +757,7 @@ struct ContentView: View {
 
     private func cardEditAction(for id: String) -> ((ChargeEdit) -> Void)? {
         guard !recordBusy else { return nil }
+        if engine.state == .finished, let unsavedDraftID, completedSession?.id == unsavedDraftID { return nil }
         let generation = engine.powerZ.generation
         let previous = engine.powerZ.edits.byDevice[id]
         return { change in
@@ -757,7 +780,7 @@ struct ContentView: View {
     }
 
     private func editSaved(_ session: TestSession, device id: String, change: ChargeEdit) {
-        guard !recordBusy,
+        guard !recordBusy, session.id != unsavedDraftID,
               let current = [viewedSession, completedSession].compactMap({ $0 }).first(where: { $0.id == session.id }),
               current.edits == session.edits, let updated = current.applying(change, to: id) else { return }
         // Replace the file atomically before changing either visible copy.
@@ -811,17 +834,18 @@ struct ContentView: View {
             do {
                 // 等待按钮事件结束后再打开保存面板。
                 try await Task.sleep(nanoseconds: 180_000_000)
-                try await CSVExporter.shared.exportDevices(session) { message in
+                let skipped = try await CSVExporter.shared.exportDevices(session) { message in
                     exportMessage = message
                 } saved: { index, total, name, url in
-                    if csvProgress[session.id.uuidString] != [-1] {
-                        var progress = Set(csvProgress[session.id.uuidString] ?? [])
-                        progress.insert(index)
-                        saveProgress(session.id, progress.count == total ? [-1] : progress.sorted())
+                    if session.id != unsavedDraftID, csvProgress[session.id.uuidString] != [-1] {
+                        // Files are saved in order. Old partial progress may
+                        // include devices that are no longer exportable.
+                        saveProgress(session.id, index + 1 == total ? [-1] : Array(0...index))
                     }
                     exported.append("\(name) → \(url.lastPathComponent)")
                 }
-                notify("已导出 \(exported.count) 个 CSV：\n" + exported.joined(separator: "\n"))
+                let note = skipped.isEmpty ? "" : "\n无有效读数，已跳过 " + skipped.joined(separator: "、")
+                notify("已导出 \(exported.count) 个 CSV：\n" + exported.joined(separator: "\n") + note)
             } catch CSVExportError.cancelled {
                 if !exported.isEmpty {
                     showToast("已保存 \(exported.count) 个 CSV，其余导出已取消")
@@ -847,6 +871,7 @@ struct ContentView: View {
             do {
                 try await links.begin(engine)
                 completedSession = nil
+                unsavedDraftID = nil
             } catch {
                 if CaptureBackground.shared.hidden { CaptureBackground.shared.reopen() }
                 notify(error.localizedDescription)
