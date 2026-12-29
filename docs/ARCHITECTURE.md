@@ -1,11 +1,12 @@
-# XPinChargeTest 0.0.9 工程结构
+# XPinChargeTest 0.0.10 工程结构
 
 | 位置 | 职责 |
 |---|---|
 | Sources/XPinChargeTest | SwiftUI 主应用。单次测试内同时监控多台设备 |
 | Sources/XPinChargeTest/Sources | 平台数据源。保留旧版 iOS 来源 ID，兼容历史记录和设备名称缓存 |
 | Sources/XPinChargeTest/Services | PairingSession 并行发现、独立无线 ADB 服务、HDC 身份验证、采样引擎、草稿和历史会话、按设备导出 CSV |
-| Sources/XPinChargeTest/Views | 连接、实时数据、外观和更新入口 |
+| Sources/XPinChargeTest/Models/ChargeAnalysis.swift | 将电量、POWER-Z 和热像记录整理成可对比的曲线 |
+| Sources/XPinChargeTest/Views | 设备连接、实时数据、分析、热像、外观和更新入口 |
 | Sources/XPinChargeTestUpdate | 独立安装助手，与主程序共用 UpdateTransaction.swift |
 | ios | Rust 原生助手。通过系统 usbmuxd 和已知设备的 Bonjour 广播查询设备，按 UDID 和连接类型选择设备，通过 Lockdown 读取电量 |
 | powerz | C++ 采集助手，使用随包 libusb 读取 KM003C 的 ADC 报告 |

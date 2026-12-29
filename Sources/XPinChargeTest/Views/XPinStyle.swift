@@ -45,6 +45,7 @@ struct PairingGuide: View {
                 Button(action: wireless) {
                     Label("手动连接", systemImage: "wifi")
                 }.buttonStyle(XPinButton())
+                ThermalLayoutButton()
                 Button { preview = true } label: {
                     Label("POWER-Z 预览", systemImage: "bolt.horizontal.circle")
                 }.buttonStyle(XPinButton())

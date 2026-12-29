@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh
-app=${1:-/Applications/XPinChargeTest.app}
+app="${1:-/Applications/XPin ChargeTest.app}"
+if [[ -z "${1:-}" && ! -d "$app" ]]; then app=/Applications/XPinChargeTest.app; fi
 helper="$app/Contents/Helpers/XPinChargeTestPowerZ"
 if [[ ! -x "$helper" ]]; then
     echo "需要包含 XPinChargeTestPowerZ 的测试版应用。" >&2

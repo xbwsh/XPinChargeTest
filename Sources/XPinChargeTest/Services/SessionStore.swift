@@ -1,4 +1,5 @@
 import Foundation
+import XPinCore
 
 /// 加载历史时汇总一次，避免每秒刷新界面时反复遍历长测样本。
 struct HistoryEntry: Identifiable, Codable, Sendable {
@@ -8,11 +9,19 @@ struct HistoryEntry: Identifiable, Codable, Sendable {
     let sampleCount: Int
     let deviceNames: String
     let filterNames: [String]
+    var thermalNames: [String]?
+
+    var subtitle: String {
+        let total = "\(sampleCount) 条采样"
+        guard let thermalNames, !thermalNames.isEmpty else { return total }
+        return total + " · 热像 \(thermalNames.count) 框"
+    }
 
     init(_ session: TestSession) {
         id = session.id
         startedAt = session.startedAt
-        durationSeconds = session.retainedDuration
+        thermalNames = session.thermalNames
+        durationSeconds = thermalNames == nil ? session.retainedDuration : session.durationSeconds
         sampleCount = session.retainedSamples.count + session.retainedPower.count
         var names: [String: String] = [:]
         // 结束前已断开的设备也应显示，因此从样本读取名称。
@@ -21,7 +30,7 @@ struct HistoryEntry: Identifiable, Codable, Sendable {
             if !name.isEmpty && name != sample.deviceID { names[sample.deviceID] = name }
         }
         let sorted = names.values.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        filterNames = sorted.isEmpty ? ["未知设备"] : sorted
+        filterNames = sorted.isEmpty ? [thermalNames == nil ? "未知设备" : "仅热像"] : sorted
         deviceNames = filterNames.joined(separator: "、")
     }
 }
@@ -31,7 +40,21 @@ struct HistoryEntry: Identifiable, Codable, Sendable {
 final class SessionStore {
     static let shared = SessionStore()
 
-    private let directory: URL
+    let directory: URL
+    func thermal(_ id: UUID) -> ThermalRecord? { ThermalRecord.load(in: directory, id: id) }
+
+    func removeThermal(_ id: UUID) {
+        do { try ThermalRecord.remove(in: directory, id: id) }
+        catch { NSLog("未能清理充电热像 %@", error.localizedDescription) }
+    }
+
+    func abandonDraft(_ id: UUID) throws {
+        try discardDraft()
+        // A crash after committing the session can leave its draft behind.
+        if !FileManager.default.fileExists(atPath: directory.appendingPathComponent("\(id.uuidString).json").path) {
+            removeThermal(id)
+        }
+    }
     private static func defaultDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let current = base.appendingPathComponent("XPinChargeTest/sessions", isDirectory: true)
@@ -158,6 +181,7 @@ final class SessionStore {
         let file = directory.appendingPathComponent("\(id.uuidString).json")
         try FileManager.default.removeItem(at: file)
         try? FileManager.default.removeItem(at: summaryURL(file))
+        removeThermal(id)
     }
 
     // MARK: - 运行中草稿
@@ -246,6 +270,6 @@ private extension TestSession {
     func withSamples(_ rows: [BatterySample], power: [PowerZSample]) -> TestSession {
         TestSession(id: id, startedAt: startedAt, endedAt: endedAt, durationSeconds: durationSeconds,
                     sourceID: sourceID, deviceIDs: deviceIDs, samples: rows, powerZ: power.isEmpty ? nil : power,
-                    edits: edits)
+                    edits: edits, thermalNames: thermalNames)
     }
 }

@@ -11,7 +11,7 @@ extension TestDevice: HarmonyDevice {
 }
 
 extension HarmonyClient where Row == TestDevice {
-    static var missingToolMessage: String { "未找到可用的 HDC。请重新安装完整的 XPinChargeTest，或用 XPIN_HDC 指定本机工具。" }
+    static var missingToolMessage: String { "未找到可用的 HDC。请重新安装完整的 XPin ChargeTest，或用 XPIN_HDC 指定本机工具。" }
 
     static func locate(resources: URL? = Bundle.main.resourceURL,
                        environment env: [String: String] = ProcessInfo.processInfo.environment) -> HDC? {

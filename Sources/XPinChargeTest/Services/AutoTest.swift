@@ -64,7 +64,7 @@ final class AutoTest {
     // MARK: - 键盘事件
 
     private func sendKey(_ chars: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags) {
-        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title.contains("XPinChargeTest") })
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title.contains("XPin ChargeTest") })
                 ?? NSApp.windows.first(where: { $0.isVisible }) else {
             Self.log("sendKey: 找不到窗口")
             return

@@ -21,6 +21,8 @@ struct TestSession: Codable, Identifiable {
     let samples: [BatterySample]
     var powerZ: [PowerZSample]? = nil
     var edits: ChargeEdits? = nil
+    // A session-wide label for history. It never assigns a rectangle to a phone.
+    var thermalNames: [String]? = nil
     var hasPowerZ: Bool { powerZ?.isEmpty == false }
     var hasReadings: Bool { !samples.isEmpty || hasPowerZ }
 }
@@ -45,6 +47,7 @@ final class SamplingEngine: ObservableObject {
     private let store: SessionStore
     private var sessionID = UUID()
     let powerZ: PowerZMonitor
+    let thermal = ThermalSession()
     private var draftCursor = 0
     private var powerCursor = 0
     private let sources: [BatteryDataSource]
@@ -173,7 +176,10 @@ final class SamplingEngine: ObservableObject {
         clearMeasurements()
         sessionStart = Date()
         segmentStart = sessionStart
-        if let segmentStart { powerZ.record(since: segmentStart, elapsed: 0) }
+        if let segmentStart {
+            powerZ.record(since: segmentStart, elapsed: 0)
+            thermal.begin(in: store.directory, id: sessionID, at: segmentStart)
+        }
         state = .running
         startDisplayTimer()
         startSamplingLoop()
@@ -187,11 +193,17 @@ final class SamplingEngine: ObservableObject {
     func resetRecording(_ target: UUID) throws {
         guard target == resetTarget else { return }
         try store.discardDraft()
+        thermal.stop(elapsed: currentElapsed)
+        store.removeThermal(sessionID)
+        thermal.restore(nil)
         sessionID = UUID()
         clearMeasurements()
         sessionStart = Date()
         segmentStart = state == .running ? sessionStart : nil
-        if let segmentStart { powerZ.record(since: segmentStart, elapsed: 0) }
+        if let segmentStart {
+            powerZ.record(since: segmentStart, elapsed: 0)
+            thermal.begin(in: store.directory, id: sessionID, at: segmentStart)
+        }
         // Cancel the old HDC stream now. A late packet from the previous
         // session cannot drive the new clock. Other readers keep their cadence.
         for id in selectedDeviceIDs { restartHarmonyReader(id) }
@@ -200,6 +212,7 @@ final class SamplingEngine: ObservableObject {
     func forgetFinishedSession(_ id: UUID) {
         guard state == .finished, id == sessionID else { return }
         clearMeasurements()
+        thermal.restore(nil)
         state = .idle
     }
 
@@ -224,6 +237,7 @@ final class SamplingEngine: ObservableObject {
         segmentStart = nil
         stopDisplayTimer()
         elapsedSeconds = accumulated
+        thermal.pause(elapsed: accumulated)
         powerZ.suspend(paused: true)
         state = .paused
         cancelSampling()
@@ -233,7 +247,13 @@ final class SamplingEngine: ObservableObject {
     func resume() {
         guard state == .paused else { return }
         segmentStart = Date()
-        if let segmentStart { powerZ.record(since: segmentStart, elapsed: accumulated) }
+        if let segmentStart {
+            powerZ.record(since: segmentStart, elapsed: accumulated)
+            if thermal.active { thermal.resume(at: segmentStart, elapsed: accumulated) }
+            else if let sessionStart {
+                thermal.begin(in: store.directory, id: sessionID, at: sessionStart, resumingAt: segmentStart)
+            }
+        }
         state = .running
         startDisplayTimer()
         startSamplingLoop()
@@ -247,6 +267,7 @@ final class SamplingEngine: ObservableObject {
         cancelSampling()
         stopDisplayTimer()
         elapsedSeconds = accumulated
+        thermal.stop(elapsed: accumulated)
         powerZ.suspend(paused: false)
         state = .finished
 
@@ -258,7 +279,8 @@ final class SamplingEngine: ObservableObject {
             durationSeconds: accumulated,
             sourceID: "multi",
             deviceIDs: Array(selectedDeviceIDs),
-            samples: samples, powerZ: powerZ.samples.isEmpty ? nil : powerZ.samples, edits: savedEdits
+            samples: samples, powerZ: powerZ.samples.isEmpty ? nil : powerZ.samples, edits: savedEdits,
+            thermalNames: thermal.record?.regionNames
         )
         sessionStart = nil
         // 草稿在最终会话保存成功后由调用方清除；这里先保留，防止保存前退出丢数据
@@ -273,6 +295,7 @@ final class SamplingEngine: ObservableObject {
         powerZ.suspend(paused: false)
         powerZ.clear(restoring: session.powerZ ?? [], edits: session.timeline)
         sessionID = session.id
+        thermal.restore(store.thermal(session.id))
         samples = session.samples
         rebuildRecent()
         accumulated = session.durationSeconds
@@ -296,7 +319,7 @@ final class SamplingEngine: ObservableObject {
             deviceIDs: Array(selectedDeviceIDs),
             samples: Array(samples[draftCursor...]),
             powerZ: powerCursor < powerZ.samples.count ? Array(powerZ.samples[powerCursor...]) : nil,
-            edits: savedEdits
+            edits: savedEdits, thermalNames: thermal.record?.regionNames
         )
     }
 
@@ -305,7 +328,7 @@ final class SamplingEngine: ObservableObject {
     }
 
     private func saveDraftNow(force: Bool = false) {
-        guard force || draftCursor < samples.count || powerCursor < powerZ.samples.count else { return }
+        guard force || draftCursor < samples.count || powerCursor < powerZ.samples.count || thermal.hasCapture else { return }
         lastDraftSavedAt = Date()
         store.saveDraft(currentDraft())
         draftCursor = samples.count
@@ -319,6 +342,7 @@ final class SamplingEngine: ObservableObject {
         displayTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.elapsedSeconds = self?.currentElapsed ?? 0
+                if let self, self.state == .running, self.thermal.hasCapture { self.saveDraftIfDue() }
             }
         }
         RunLoop.main.add(displayTimer!, forMode: .common)

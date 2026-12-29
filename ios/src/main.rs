@@ -1,5 +1,7 @@
 #[path = "../../../XPinCore/ios/bonjour.rs"]
 mod bonjour;
+#[path = "../../../XPinCore/ios/listed.rs"]
+mod listed;
 mod device;
 use std::sync::Arc;
 use tokio::time::timeout;

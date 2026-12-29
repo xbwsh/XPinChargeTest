@@ -68,6 +68,9 @@ struct ChargeRegression {
         let devices = try await client.devices()
         let expected = String(repeating: "0", count: 63) + "1"
         precondition(devices.count == 1 && devices.first?.hardwareSerial == expected)
+        let recovered = try await client.devices(includeNames: true)
+        precondition(recovered.first?.hardwareSerial == expected && recovered.first?.name == "HUAWEI Mate 70 Pro+")
+        precondition(recovered.first?.modelCode == "PLA-AL10")
         do {
             _ = try await client.verifiedIdentity("192.0.2.1:5555")
             fatalError("offline transport accepted")
@@ -356,6 +359,10 @@ struct ChargeRegression {
         await links.search()
         precondition(links.available.contains { $0.id == phone.id } && links.active.isEmpty &&
                      !source.isActive("demo") && links.history.isEmpty)
+        let queries = try String(contentsOf: dir.appendingPathComponent("queries"), encoding: .utf8)
+        precondition(queries.contains("devices --list-only --models") && !queries.contains("--inspect"))
+        let pending = links.sidebarPending
+        precondition(pending.count == 1 && pending.first?.id == phone.id && pending.first?.modelCode == "iPhone19,7")
         let target = try await links.wireless(links.available.first { $0.id == phone.id }!)
         precondition(target.appleName == "iPhone18promax")
         let cable = dir.appendingPathComponent("plugged")
@@ -666,6 +673,12 @@ struct ChargeRegression {
         precondition(ChargeSidebarDevices(available: [lost], active: [], history: [WirelessPeer(wireless)!]).rows.isEmpty)
         precondition(paired.rows == [wireless] && wireless.cardName(among: paired.rows) == wireless.name)
         precondition(ChargeSidebarDevices(available: [usb], active: [wireless]).rows.isEmpty)
+        var unidentified = wireless
+        unidentified.hardwareSerial = nil
+        let saved = [WirelessPeer(wireless)!]
+        precondition(ChargeSidebarDevices(available: [unidentified], active: [], history: saved).rows.isEmpty)
+        unidentified.hardwareSerial = "new"
+        precondition(ChargeSidebarDevices(available: [unidentified], active: [], history: saved).rows == [unidentified])
         precondition(ChargeSidebarDevices(available: [usb], active: []).rows == [usb])
         precondition(ChargeSidebarDevices(available: harmony, active: [wireless]).rows.count == 2)
 

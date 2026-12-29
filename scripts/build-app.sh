@@ -2,16 +2,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ! -f ../XPinCore/build-output.sh || ! -f ../XPinCore/Sources/XPinCore/DebugHostLauncher.swift ||
-      ! -f ../XPinCore/Sources/XPinCore/HarmonyClient.swift || ! -f ../XPinCore/Sources/XPinCore/HarmonyBattery.swift ]]; then
-    echo "需要同级 XPinCore v0.0.8 或兼容源码，须包含 HarmonyClient.swift 和 HarmonyBattery.swift。" >&2
+      ! -f ../XPinCore/Sources/XPinCore/HarmonyClient.swift || ! -f ../XPinCore/Sources/XPinCore/HarmonyBattery.swift ||
+      ! -f ../XPinCore/Sources/XPinCore/AnalysisWorkspace.swift ||
+      ! -f ../XPinCore/Sources/XPinCore/Thermal/ThermalSession.swift ]]; then
+    echo "需要同级 XPinCore 源码，须包含鸿蒙采集、本地分析和热像模块。请同步更新 XPinCore。" >&2
     exit 1
 fi
 source scripts/env.sh
 [[ $(uname -m) == arm64 ]] || { echo "需要 Apple Silicon Mac"; exit 1; }
 case "${1:-}" in
-    --dev|--sync-dev) flags=(-Onone -D DEBUG); channel=development ;;
+    --dev|--sync-dev|--local-dev) flags=(-Onone -D DEBUG); channel=development ;;
     "") flags=(-O); channel=release ;;
-    *) echo "用法：$0 [--dev|--sync-dev]" >&2; exit 1 ;;
+    *) echo "用法：$0 [--dev|--sync-dev|--local-dev]" >&2; exit 1 ;;
 esac
 mkdir -p .build/module-cache
 source ../XPinCore/build-output.sh
@@ -35,8 +37,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$app/Contents/MacOS"
 plist="$app/Contents/Info.plist"
-sed -e 's/$(PRODUCT_BUNDLE_IDENTIFIER)/com.xpin.chargetest/' -e 's/$(PRODUCT_NAME)/XPinChargeTest/' Sources/XPinChargeTest/Info.plist > "$plist"
-plutil -insert CFBundleExecutable -string XPinChargeTest "$plist"
+sed -e 's/$(PRODUCT_BUNDLE_IDENTIFIER)/com.xpin.chargetest/' -e 's/$(EXECUTABLE_NAME)/XPinChargeTest/' Sources/XPinChargeTest/Info.plist > "$plist"
 plutil -insert XPinBuildChannel -string "$channel" "$plist"
 ./scripts/embed.sh "$app"
 source ../XPinCore/link.sh
@@ -47,6 +48,12 @@ mv "$app/Contents/MacOS/XPinChargeTest.dSYM" "$work/XPinChargeTest.app.dSYM"
 strip -S "$app/Contents/MacOS/XPinChargeTest"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
+# Build an independently testable app without replacing an installed app or release.
+if [[ "${1:-}" == --local-dev ]]; then
+    mkdir -p "$PWD/.build/Local.noindex"
+    xcrun swift "$core_dir/install-dev.swift" "$app" "$PWD/.build/Local.noindex"
+    exit 0
+fi
 # After publishing, install from staging and keep the release bundle and symbols intact.
 if [[ "${1:-}" == --sync-dev ]]; then
     xcrun swift "$core_dir/install-dev.swift" "$app"

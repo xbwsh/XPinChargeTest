@@ -16,7 +16,7 @@ if [[ "$(plutil -extract XPinBuildChannel raw "$app/Contents/Info.plist")" != re
 fi
 core_version=$(plutil -extract Version raw "$app/Contents/Resources/XPinCoreVersion.plist")
 if [[ "$core_version" != "v$(cat ../XPinCore/VERSION)" ]]; then
-    echo "应用使用的核心版本为 $core_version，请使用对应正式版本的 XPinCore 重新构建。" >&2
+    echo "应用使用的核心版本为 ${core_version}，请使用对应正式版本的 XPinCore 重新构建。" >&2
     exit 1
 fi
 arch=$(uname -m)
@@ -61,23 +61,23 @@ signed_archive() {
 }
 signed_archive "$app" "$zip"
 
-/usr/bin/ditto "$app" "$work/image/XPinChargeTest.app"
+/usr/bin/ditto "$app" "$work/image/XPin ChargeTest.app"
 install -m 644 LICENSE-XPinPerfTest.txt "$work/image/LICENSE.txt"
 cat > "$work/image/使用说明.txt" <<TXT
-XPinChargeTest ${version}（${arch}，macOS 13 及以上）
+XPin ChargeTest ${version}（${arch}，macOS 13 及以上）
 
 安装与首次打开
 本应用使用本地签名，未经 Apple 公证。请确认安装包来自以下项目的发布页：
 https://github.com/xbwsh/XPinChargeTest/releases
 https://gitee.com/xbwsh/XPinChargeTest/releases
 
-1. 将 XPinChargeTest 拖到「应用程序」文件夹，双击安装后的应用。
+1. 将 XPin ChargeTest 拖到「应用程序」文件夹，双击安装后的应用。
    如果安装在默认位置，也可以在「终端」复制执行以下命令启动：
-   open "/Applications/XPinChargeTest.app"
+   open "/Applications/XPin ChargeTest.app"
 2. 如果 macOS 提示无法验证开发者，且你已核实来源并信任此版本，请打开「系统设置」→「隐私与安全性」，向下滚动到「安全性」。
    也可以在「终端」执行以下命令打开设置页：
    open "x-apple.systempreferences:com.apple.preference.security"
-3. 核对被阻止的应用名称为 XPinChargeTest，点击「仍要打开」，再按系统提示确认「打开」。
+3. 核对被阻止的应用名称为 XPin ChargeTest，点击「仍要打开」，再按系统提示确认「打开」。
 
 如果系统提示应用「已损坏」或「将损坏你的电脑」，请停止安装，从项目发布页重新下载并核实文件。不要关闭系统安全保护。
 Apple 说明：https://support.apple.com/zh-cn/102445
@@ -95,7 +95,7 @@ Apple 说明：https://support.apple.com/zh-cn/102445
 可在侧栏检查更新，或选择与 .zip.sig 放在同一目录的新版 ZIP。更新前请结束测试并完成导出。
 TXT
 ln -s /Applications "$work/image/Applications"
-/usr/bin/hdiutil create -volname "XPinChargeTest" -srcfolder "$work/image" -ov -format UDZO "$dmg" >/dev/null
+/usr/bin/hdiutil create -volname "XPin ChargeTest" -srcfolder "$work/image" -ov -format UDZO "$dmg" >/dev/null
 checker="$PWD/scripts/publish-gitee.sh"
 ( cd "$work" && "$checker" "$version" --arch "$arch" --check )
 

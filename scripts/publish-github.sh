@@ -11,5 +11,5 @@ case "${2:---check}" in
 esac
 base="dist/XPinChargeTest-$version-arm64"
 gh release create "v$version" --repo xbwsh/XPinChargeTest --verify-tag \
-  --title "XPinChargeTest $version" --notes "$notes" \
+  --title "XPin ChargeTest $version" --notes "$notes" \
   "$base.dmg" "$base.zip" "$base.zip.sha256" "$base.zip.sig"

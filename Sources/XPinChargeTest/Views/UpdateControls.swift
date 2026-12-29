@@ -315,7 +315,7 @@ struct UpdateControls: View {
 
     private func chooseLocalUpdate() {
         let panel = NSOpenPanel()
-        panel.title = "选择 XPinChargeTest 更新包"
+        panel.title = "选择 XPin ChargeTest 更新包"
         panel.message = "请选择已下载的 XPinChargeTest-版本-架构.zip，并确保同目录下存在同名 .sig 签名文件"
         panel.prompt = "选择"
         panel.allowedContentTypes = [.zip]

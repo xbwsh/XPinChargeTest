@@ -16,7 +16,7 @@ struct XPinChargeTestApp: App {
     }
 
     var body: some Scene {
-        Window("XPinChargeTest", id: "dashboard") {
+        Window("XPin ChargeTest", id: "dashboard") {
             ContentView().background(CaptureWindowHandler())
         }
         .windowStyle(.hiddenTitleBar)

@@ -211,6 +211,7 @@ pub async fn open(target: &str) -> Result<Phone> {
 #[derive(Default)]
 struct Options {
     listing: bool,
+    models: bool,
     inspect: BTreeSet<String>,
     known: BTreeSet<String>,
     excluded: BTreeSet<String>,
@@ -222,6 +223,8 @@ impl Options {
         while let Some(arg) = it.next() {
             if arg == "--list-only" {
                 opts.listing = true;
+            } else if arg == "--models" {
+                opts.models = true;
             } else if arg == "--inspect" {
                 let id = it.next().context("缺少设备标识")?;
                 opts.inspect.insert(id.to_owned());
@@ -342,9 +345,15 @@ pub async fn devices(args: &[&str]) -> Result<Value> {
                 continue;
             }
             if opts.listing && !opts.inspect.contains(&id) {
-                let transport = if id.starts_with("wifi:") { "Wi-Fi" } else { "USB" };
-                scan.found.insert(id.clone(), json!({"id":id, "state":"device",
-                    "model":"iPhone", "platform":"iPhone", "transport":transport}));
+                if opts.models {
+                    jobs.spawn(async move {
+                        let model = crate::listed::model(&d, LABEL).await;
+                        let row = crate::listed::row(&id, model);
+                        (id, Ok(Some(row)))
+                    });
+                } else {
+                    scan.found.insert(id.clone(), crate::listed::row(&id, None));
+                }
                 continue;
             }
             if !opts.listing {
@@ -387,7 +396,9 @@ mod tests {
     #[test]
     fn listing_only_probes_explicit_wireless_targets() {
         let list = Options::parse(&["--list-only"]).unwrap();
-        assert!(list.listing && list.inspect.is_empty() && list.known.is_empty());
+        assert!(list.listing && !list.models && list.inspect.is_empty() && list.known.is_empty());
+        let search = Options::parse(&["--list-only", "--models"]).unwrap();
+        assert!(search.listing && search.models && search.inspect.is_empty() && search.known.is_empty());
         let selected = Options::parse(&["--list-only", "--inspect", "A", "--inspect", "wifi:B"]).unwrap();
         assert_eq!(selected.known, BTreeSet::from(["B".to_string()]));
         assert!(!selected.inspect.contains("wifi:A"));

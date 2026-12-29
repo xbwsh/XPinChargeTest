@@ -35,12 +35,16 @@ struct ContentView: View {
     @ChargeState private var focusedDevice: String?
     @ChargeState private var focusRequest = 0
     @ChargeState private var showHistory = false
+    @StateObject private var analysis = AnalysisWorkspace(.charging)
+    @ChargeState private var showAnalysis = false
     @ChargeState private var showWireless = false
 
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-            if let session = viewedSession, let entry = sessions.first(where: { $0.id == session.id }) {
+            if showAnalysis {
+                AnalysisPane(analysis)
+            } else if let session = viewedSession, let entry = sessions.first(where: { $0.id == session.id }) {
                 historyPane(session, entry: entry).id(session.id)
             } else if monitoredDevices.isEmpty && completedSession == nil && engine.state != .running && engine.state != .paused {
                 PairingGuide(hasHDC: links.hasHDC, search: scanDevices, wireless: { showWireless = true })
@@ -121,6 +125,7 @@ struct ContentView: View {
         .task {
             AppDelegate.cleanup = { [engine, links] in
                 engine.pause()
+                engine.thermal.stop(elapsed: engine.elapsedSeconds)
                 engine.powerZ.retain([])
                 SessionStore.shared.flushDraft()
                 return links.beginShutdown(phone: engine.source(for: "libimobiledevice") as? LibimobiledeviceSource)
@@ -148,7 +153,7 @@ struct ContentView: View {
             let savedDraft = await Task.detached(priority: .utility) { SessionStore.shared.loadDraft() }.value
             sessions = await history
             loadingDraft = false
-            if let draft = savedDraft, draft.hasReadings {
+            if let draft = savedDraft, draft.hasReadings || SessionStore.shared.thermal(draft.id) != nil {
                 alertRoute = .draft(draft)
 #if DEBUG
                 if ProcessInfo.processInfo.environment["XPINCHARGETEST_AUTOTEST_RESTORE"] == "1" {
@@ -177,7 +182,7 @@ struct ContentView: View {
             let next = engine.state == .paused ? "计时归零，保持暂停。" : "从 00:00:00 继续采集。"
             return Alert(
                 title: Text("重置本次充电测试？"),
-                message: Text("将清空本次测试所有设备的样本和草稿，保留设备连接。\(next)\n重置不可撤销，已保存的历史记录和已导出的文件不受影响。"),
+                message: Text("将清空本次测试的样本、热像和草稿，保留设备连接。\(next)\n重置不可撤销，已保存的历史记录和已导出的文件不受影响。"),
                 primaryButton: .destructive(Text("重置")) {
                     guard !handlingFiles, !links.busy else { return }
                     do { try engine.resetRecording(target) }
@@ -195,11 +200,15 @@ struct ContentView: View {
         case .draft(let session):
             let count = session.retainedSamples.count + session.retainedPower.count
             let duration = formatDuration(session.retainedDuration)
+            let description = session.thermalNames.map { "，含 \($0.count) 个测温框的热像" } ?? ""
             return Alert(
                 title: Text("发现未保存的测试数据"),
-                message: Text("上次测试在退出前未正常结束（时长 \(duration)，共 \(count) 条样本）。\n是否恢复到历史记录？恢复后可重新打开导出 CSV。"),
+                message: Text("上次测试在退出前未正常结束（时长 \(duration)，共 \(count) 条样本\(description)）。\n是否恢复到历史记录？"),
                 primaryButton: .default(Text("恢复")) { restoreDraft(session) },
-                secondaryButton: .destructive(Text("丢弃")) { SessionStore.shared.clearDraft() }
+                secondaryButton: .destructive(Text("丢弃")) {
+                    do { try SessionStore.shared.abandonDraft(session.id) }
+                    catch { notify("清理草稿失败。"+error.localizedDescription) }
+                }
             )
         }
     }
@@ -210,7 +219,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
-                Text("XPinChargeTest").font(.system(size: 23, weight: .bold, design: .rounded))
+                Text("XPin ChargeTest").font(.system(size: 23, weight: .bold, design: .rounded))
                     .lineLimit(1).minimumScaleFactor(0.86)
                 Spacer(minLength: 0)
             }
@@ -222,10 +231,10 @@ struct ContentView: View {
     }
 
     private var deviceSections: some View {
-        let devices = ChargeSidebarDevices(available: links.sidebarPending, active: Array(links.active.values), history: links.history)
-        let visible = Array(links.active.values) + devices.rows
+        let devices = links.sidebarPending
+        let visible = Array(links.active.values) + devices
         let joined = monitoredDevices
-        let pending = devices.rows.filter { $0.state != "device" }.count + joined.filter { isOffline($0) }.count
+        let pending = devices.filter { $0.state != "device" }.count + joined.filter { isOffline($0) }.count
         let live = engine.state == .running ? joined : []
         let peers = ConnectionHistory.sidebarPeers(links.history, displayed: visible)
         let saved = sessions.map { entry in
@@ -233,18 +242,20 @@ struct ContentView: View {
                           devices: entry.filterNames, status: exportStatus(entry))
         }
         return DeviceSections(connected: joined.filter { !isOffline($0) }.count, checking: pending,
-                              pending: devices.rows.filter { $0.state == "device" }.count,
+                              pending: devices.filter { $0.state == "device" }.count,
                               peers: peers, live: live.count, saved: saved, selection: selectedHistory,
                               message: links.status,
-                              showHistory: $showHistory, onShowDevices: returnToTest) {
+                              showHistory: $showHistory, onShowDevices: returnToTest,
+                              showAnalysis: $showAnalysis,
+                              analysis: AnalysisSidebar(analysis, records: sessions.map(\.analysisRecord))) {
             ForEach(joined) { device in
                 deviceRow(device, among: visible).sidebarTransition()
             }
-            discoveryRows(devices.rows, among: visible)
+            discoveryRows(devices, among: visible)
         } peer: { peer in
-            historyCard(peer)
+            historyCard(peer, among: peers)
         } browser: {
-            DeviceHistorySearch(peers: peers) { peer in historyCard(peer) }
+            DeviceHistorySearch(peers: peers) { peer in historyCard(peer, among: peers) }
                 .padding(16).frame(width: 360, height: 460)
         } monitoring: {
             ForEach(live) { device in
@@ -302,7 +313,7 @@ struct ContentView: View {
                 if device.owned { ChargeDisconnect(device: device) { disconnect(device) } }
                 if let id = ConnectionHistory.sidebarIdentity(device),
                    let peer = links.history.first(where: { $0.id == id }) ?? WirelessPeer.verified(device) {
-                    ForgetDeviceButton(peer, blocked: links.busy || links.scanning) {
+                    ForgetDeviceButton(peer, title: device.cardName(among: visible), blocked: links.busy || links.scanning) {
                         links.refreshHistory(forgetting: [peer.id])
                     }
                 }
@@ -311,8 +322,9 @@ struct ContentView: View {
         }
     }
 
-    private func historyCard(_ peer: WirelessPeer) -> some View {
-        HistoryCard(peer, status: links.availabilityFor(peer), usbStatus: links.localLinks.usbLabel(peer), blocked: links.scanning || links.busy,
+    private func historyCard(_ peer: WirelessPeer, among peers: [WirelessPeer]) -> some View {
+        HistoryCard(peer, among: peers, status: links.availabilityFor(peer), usbStatus: links.localLinks.usbLabel(peer),
+            blocked: links.scanning || links.busy,
             perform: { action in
                 showHistory = false
                 Task {
@@ -386,6 +398,9 @@ struct ContentView: View {
                         .font(.system(size: 12)).foregroundStyle(XPin.muted).monospacedDigit()
                 }
                 Spacer()
+                if let file = SessionStore.shared.thermal(session.id) {
+                    ThermalHistoryButton(file)
+                }
                 Button(action: returnToTest) {
                     Label(engine.state == .running || engine.state == .paused ? "返回监控" : "返回测试",
                           systemImage: "arrow.left")
@@ -398,7 +413,7 @@ struct ContentView: View {
                     pending: $pendingHeaderDeletion, id: entry.id, edge: .bottom,
                     title: entry.deviceNames, detail: "\(entry.sampleCount) 条采样 · \(formatDuration(entry.durationSeconds))",
                     date: entry.startedAt, status: exportStatus(entry),
-                    consequence: "将永久删除这份记录的全部采样。", enabled: !recordBusy, delete: deleteSession
+                    consequence: "将永久删除这份记录的全部采样及关联热像。", enabled: !recordBusy, delete: deleteSession
                 )
                 Button { export(session) } label: {
                     Label("导出 CSV", systemImage: "square.and.arrow.up")
@@ -415,7 +430,7 @@ struct ContentView: View {
     }
 
     private func historyRow(_ entry: HistoryEntry) -> some View {
-        return SidebarRecordRow(title: entry.deviceNames, subtitle: "\(entry.sampleCount) 条采样",
+        return SidebarRecordRow(title: entry.deviceNames, subtitle: entry.subtitle,
                                 duration: formatDuration(entry.durationSeconds), date: entry.startedAt,
                                 status: exportStatus(entry), selected: selectedHistory == entry.id,
                                 loading: previewID == entry.id || loadingRecord == entry.id, select: {
@@ -431,7 +446,7 @@ struct ContentView: View {
             pending: $pendingDeletion, id: entry.id,
             title: entry.deviceNames, detail: "\(entry.sampleCount) 条采样 · \(formatDuration(entry.durationSeconds))",
             date: entry.startedAt, status: exportStatus(entry),
-            consequence: "将永久删除这份记录的全部采样。", enabled: !recordBusy,
+            consequence: "将永久删除这份记录的全部采样及关联热像。", enabled: !recordBusy,
             delete: deleteSession
         )
     }
@@ -661,12 +676,14 @@ struct ContentView: View {
                 }
                 Label(formatDuration(engine.elapsedSeconds), systemImage: "timer")
                     .font(.system(size: 15, weight: .medium, design: .rounded)).monospacedDigit()
+                ThermalControl(engine.thermal, testing: engine.state == .running || engine.state == .paused)
                 Spacer()
                 stat("电量样本", String(engine.sampleCount))
                 if engine.staleSampleCount > 0 {
                     stat("异常样本", String(engine.staleSampleCount), warn: true)
                 }
             }.buttonStyle(XPinButton(fill: XPin.brand)).disabled(handlingFiles)
+            ThermalReadouts(engine.thermal)
             GeometryReader { space in
                 let displayed = monitoredDevices
                 ScrollViewReader { reader in

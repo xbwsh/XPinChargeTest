@@ -6,11 +6,11 @@ import CryptoKit
 private extension WirelessPeer {
     var device: TestDevice {
         TestDevice(id: address, state: "device", model: name, transport: "Wi-Fi",
-                   platform: platform, hardwareSerial: platform == .iPhone ? nil : serial)
+                   platform: platform, hardwareSerial: platform == .iPhone ? nil : serial, modelCode: displayModelCode)
     }
 }
 
-extension TestDevice: DeviceCardDevice, ListedTransport {
+extension TestDevice: NamedDevice, ListedTransport {
     var sourceID: String {
         switch platform {
         case .android: return "adb"
@@ -36,23 +36,7 @@ struct ChargeSidebarDevices {
     let rows: [TestDevice]
 
     init(available: [TestDevice], active: [TestDevice], history: [WirelessPeer] = []) {
-        let known = Set(history.map(\.id))
-        var visible: [TestDevice] = []
-        for device in available where !active.contains(where: { $0.samePhone(as: device) }) {
-            if device.state == "offline", let id = ConnectionHistory.sidebarIdentity(device), known.contains(id) {
-                continue
-            }
-            if let index = visible.firstIndex(where: { $0.samePhone(as: device) }) {
-                if rank(device) > rank(visible[index]) { visible[index] = device }
-            } else {
-                visible.append(device)
-            }
-        }
-        rows = visible
-
-        func rank(_ device: TestDevice) -> (Int, Int) {
-            (device.state == "device" ? 2 : device.state == "unauthorized" ? 1 : 0, device.isWireless ? 1 : 0)
-        }
+        rows = ConnectionHistory.sidebarCandidates(available, active: active, history: history)
     }
 }
 
@@ -61,8 +45,10 @@ struct AppleScan: Decodable {
     let usbComplete: Bool
     let wifiComplete: Bool
 
-    static func find(_ helper: URL, inspect: Set<String>, skipping: Set<String>, known: [String] = []) async throws -> AppleScan {
-        let args = ["devices", "--list-only"] + inspect.sorted().flatMap { ["--inspect", $0] }
+    static func find(_ helper: URL, inspect: Set<String>, skipping: Set<String>, known: [String] = [],
+                     includeModels: Bool = false) async throws -> AppleScan {
+        let args = ["devices", "--list-only"] + (includeModels ? ["--models"] : [])
+            + inspect.sorted().flatMap { ["--inspect", $0] }
             + skipping.sorted().flatMap { ["--exclude", $0] }
             + known.sorted().flatMap { ["--known", $0] }
         let text = try await Subprocess.run(helper, args, timeout: 9)
@@ -111,7 +97,7 @@ final class PairingSession: ObservableObject {
         let rows = available.filter { row in
             !missingLinks.contains(row) && localLinks.candidate(row, in: peers) == nil
         }
-        return rows + peers.map { $0.device }
+        return ChargeSidebarDevices(available: rows + peers.map { $0.device }, active: Array(active.values), history: history).rows
     }
 
     func watchLocalLinks(_ engine: SamplingEngine) async {
@@ -195,10 +181,9 @@ final class PairingSession: ObservableObject {
     private var incompletePlatforms = Set<DevicePlatform>()
 
     func diagnostics() -> ConnectionDiagnostics {
-        let sidebar = ChargeSidebarDevices(available: available, active: Array(active.values))
         return ConnectionDiagnostics(adb: adb?.executable, hdc: hdc?.executable, helper: helper,
                                      wireless: adb?.diagnosticServer, scanned: lastDiscovery,
-                                     visible: sidebar.rows + Array(active.values), incomplete: incompletePlatforms)
+                                     visible: sidebarPending + Array(active.values), incomplete: incompletePlatforms)
     }
 
     private let adb: ADB?
@@ -257,7 +242,8 @@ final class PairingSession: ObservableObject {
         if !searched { searched = true }
         defer { scanning = false }
         let skip = Set(active.values.filter { $0.platform == .iPhone }.map(\.id))
-        async let apple = AppleScan.find(helper, inspect: platform == .iPhone ? [address] : [], skipping: skip)
+        async let apple = AppleScan.find(helper, inspect: platform == .iPhone ? [address] : [], skipping: skip,
+                                         includeModels: platform == nil)
         async let androidRows = android(inspect: platform == nil ? nil : (platform == .android ? [address] : []))
         async let harmonyRows = harmony(inspect: platform == nil ? nil : (platform == .harmonyOS ? [address] : []), includeNames: platform == nil)
         var rows: [TestDevice] = []
@@ -286,7 +272,7 @@ final class PairingSession: ObservableObject {
         for row in rows.sorted(by: { ($0.state != "device" ? 1 : 0, $0.owned ? 0 : 1, $0.rowID) <
                                        ($1.state != "device" ? 1 : 0, $1.owned ? 0 : 1, $1.rowID) }) {
             if !unique.contains(where: { $0.rowID == row.rowID || ($0.isWireless && row.isWireless && $0.samePhone(as: row)) }) {
-                unique.append(row.withSavedName(in: history))
+                unique.append(row.withSavedName(in: history, aliases: rows))
             }
         }
         guard revision == current, !Task.isCancelled else { return }
@@ -332,6 +318,8 @@ final class PairingSession: ObservableObject {
 
     private func applyHistory(_ rows: [WirelessPeer]) {
         guard rows != history else { return }
+        let stale = ConnectionHistory.forgottenListings(devices, previous: history, current: rows)
+        if !stale.isEmpty { devices.removeAll { stale.contains($0) } }
         for peer in rows where peer.platform == .harmonyOS &&
             history.contains(where: { $0.id == peer.id && $0.address != peer.address }) {
             availability[peer.id] = nil
@@ -347,9 +335,9 @@ final class PairingSession: ObservableObject {
     }
 
     func availabilityFor(_ peer: WirelessPeer) -> LinkAvailability {
-        let last = availability[peer.id]
-        let listed = listedPeers.contains(peer.id) && last != .connecting && last != .changed && last != .authorization
-        return ConnectionHistory.status(peer, last: listed ? .reachable : last, detached: detachedRows[peer.id] != nil)
+        ConnectionHistory.sidebarStatus(peer, last: availability[peer.id], listed: listedPeers.contains(peer.id),
+                                        detached: detachedRows[peer.id] != nil,
+                                        visible: available.filter { !missingLinks.contains($0) } + Array(active.values))
     }
 
     func recheck(_ peer: WirelessPeer, engine: SamplingEngine) async {
@@ -410,7 +398,7 @@ final class PairingSession: ObservableObject {
             let scan = try await AppleScan.find(helper, inspect: ["wifi:" + peer.serial], skipping: skip)
             target = scan.devices.first { $0.id == "wifi:" + peer.serial }
         }
-        guard let target, WirelessPeer(target)?.id == peer.id else {
+        guard let target = target?.withSavedName(in: history), WirelessPeer(target)?.id == peer.id else {
             throw CommandError.failed("未找到原设备，请检查无线调试、信任状态和 Wi-Fi。")
         }
         hidden.remove(target.rowID)
@@ -612,7 +600,7 @@ final class PairingSession: ObservableObject {
             let scan = try await AppleScan.find(helper, inspect: [id], skipping: [])
             resolved = scan.devices.first { $0.id == id }
         }
-        guard let verified = resolved, verified.state == "device",
+        guard let verified = resolved?.withSavedName(in: history), verified.state == "device",
               device.hardwareSerial == nil || device.hardwareSerial == verified.hardwareSerial,
               verified.platform == .iPhone || verified.hardwareSerial != nil else {
             throw CommandError.failed("未能核实设备，请检查授权和 Wi-Fi 后重新查找。")

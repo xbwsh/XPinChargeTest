@@ -2,8 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ! -f ../XPinCore/build-output.sh || ! -f ../XPinCore/Sources/XPinCore/DebugHostLauncher.swift ||
-      ! -f ../XPinCore/Sources/XPinCore/HarmonyClient.swift || ! -f ../XPinCore/Sources/XPinCore/HarmonyBattery.swift ]]; then
-    echo "需要同级 XPinCore v0.0.8 或兼容源码，须包含 HarmonyClient.swift 和 HarmonyBattery.swift。" >&2
+      ! -f ../XPinCore/Sources/XPinCore/HarmonyClient.swift || ! -f ../XPinCore/Sources/XPinCore/HarmonyBattery.swift ||
+      ! -f ../XPinCore/Sources/XPinCore/AnalysisWorkspace.swift ||
+      ! -f ../XPinCore/Sources/XPinCore/Thermal/ThermalSession.swift ]]; then
+    echo "需要同级 XPinCore 源码，须包含鸿蒙采集、本地分析和热像模块。请同步更新 XPinCore。" >&2
     exit 1
 fi
 source scripts/env.sh

@@ -16,6 +16,11 @@ if [[ -e empty ]]; then
     exit 0
 fi
 if [[ $1 == devices ]]; then
+    printf '%s\n' "$*" >> queries
+    if [[ " $* " == *' --models '* ]]; then
+        echo '{"usbComplete":true,"wifiComplete":true,"devices":[{"platform":"iPhone","modelCode":"iPhone19,7","model":"iPhone19,7","id":"demo","transport":"USB","state":"device"},{"platform":"iPhone","model":"iPhone","id":"wifi:demo","transport":"Wi-Fi","state":"device"}]}'
+        exit 0
+    fi
     echo '{"usbComplete":true,"wifiComplete":true,"devices":[{"platform":"iPhone","appleName":"iPhone18promax","modelCode":"iPhone19,7","model":"iPhone19,7 · iOS 27.3","id":"demo","transport":"USB","state":"device"},{"platform":"iPhone","appleName":"iPhone18promax","modelCode":"iPhone19,7","model":"iPhone19,7 · iOS 27.3","id":"wifi:demo","transport":"Wi-Fi","state":"device"}]}'
     exit 0
 fi

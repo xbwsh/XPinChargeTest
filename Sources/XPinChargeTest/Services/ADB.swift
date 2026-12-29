@@ -62,17 +62,6 @@ struct TestDevice: Identifiable, Hashable, Decodable, Sendable {
         return "iOS " + model[split.upperBound...]
     }
 
-    func withSavedName(in history: [WirelessPeer]) -> Self {
-        guard let saved = ConnectionHistory.savedName(self, in: history) else { return self }
-        var copy = self
-        if platform == .iPhone {
-            if appleName?.isEmpty != false { copy.appleName = saved }
-        } else if model == nil || model == modelCode || name == platform.rawValue {
-            copy.model = saved
-        }
-        return copy
-    }
-
     var name: String {
         if platform == .iPhone, let appleName, !appleName.isEmpty { return appleName }
         let base = displayModel
@@ -105,7 +94,7 @@ struct ADB: Sendable, AndroidLink {
     init(executable: URL, checkSharedServer: Bool = false) {
         sharedCheck = checkSharedServer ? SharedADBCheck() : nil
         self.executable = executable
-        wireless = WirelessADBServer(executable: executable, application: "XPinChargeTest")
+        wireless = WirelessADBServer(executable: executable, application: "XPin ChargeTest")
     }
 
     /// Use a specific transport while recording. Reusing an IP should never
@@ -188,7 +177,7 @@ struct ADB: Sendable, AndroidLink {
             let wireless = Self.isWirelessSerial(serial)
             let product = wireless ? nil : usbNames.product(for: serial)
             return TestDevice(id: serial, state: String(fields[1]), model: product ?? model,
-                              transport: wireless ? "Wi-Fi" : "USB", modelCode: product == nil ? nil : model,
+                              transport: wireless ? "Wi-Fi" : "USB", modelCode: model,
                               transportID: transportID, adbSessionID: sessionID)
         }
     }
@@ -283,7 +272,7 @@ struct ADB: Sendable, AndroidLink {
     struct Unreachable: LocalizedError {
         let address: String
         var errorDescription: String? {
-            "无法访问 \(address)（No route to host）。请检查手机和 Mac 是否在同一网络，并允许 XPinChargeTest 访问本地网络。"
+            "无法访问 \(address)（No route to host）。请检查手机和 Mac 是否在同一网络，并允许 XPin ChargeTest 访问本地网络。"
         }
     }
 

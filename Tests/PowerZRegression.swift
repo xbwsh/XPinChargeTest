@@ -247,6 +247,23 @@ extension ChargeRegression {
         let csv = CSVExporter.shared
         let payload = try csv.devicePayload(edited, deviceID: "a").get()
         let text = csv.csvText(for: payload.session)
+        let compared = try await edited.analysisRuns()
+        let firstRun = compared.first { $0.title == "Test a" }!
+        let otherRun = compared.first { $0.title == "Test b" }!
+        precondition(firstRun.traces[.level]?.count == phones.count && firstRun.traces[.usbPower]?.count == retained.count)
+        precondition(otherRun.traces[.level]?.count == 8 && otherRun.traces[.usbPower]?.count == 8)
+        precondition(firstRun.duration == 5 && otherRun.duration == 8)
+        var expected = PowerZSummary()
+        for row in retained { expected.append(row) }
+        let measured = AnalysisSummary(firstRun).stats[.usbPower]!
+        precondition(measured.wattHours == expected.wattHours && measured.weightedAverage == expected.averageWatts)
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
+        defer { try? FileManager.default.removeItem(at: copy) }
+        try text.write(to: copy, atomically: true, encoding: .utf8)
+        let exported = try AnalysisImport.read(copy, kind: .charging)
+        precondition(exported.traces[.level]?.map(\.value) == firstRun.traces[.level]?.map(\.value))
+        precondition(AnalysisSummary(exported).stats[.usbPower]?.wattHours == measured.wattHours)
+        print("PASS analysis separates two phones, retained charge readings and POWER-Z segments")
         precondition(payload.session.samples == phones && payload.session.powerZ == retained)
         precondition(payload.session.durationSeconds == 5 && !text.contains(",20.000000,"))
         let times = text.split(whereSeparator: \.isNewline).dropFirst().compactMap {
