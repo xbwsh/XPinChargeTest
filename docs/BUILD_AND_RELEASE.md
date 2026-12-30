@@ -2,7 +2,7 @@
 
 目标为 Apple Silicon、macOS 13 及以上。开发机需要 Xcode 或 Command Line Tools、Rust stable（支持 edition 2024）、Cargo。构建 HDC 还需 Perl、Make 与网络，脚本固定源归档摘要并缓存构建结果。签名使用 OpenSSL 3。最终用户无需安装这些工具。
 
-将 XPinCore v0.0.10 置于同级目录，在工程根目录执行以下命令。正式打包需要核心库的 Git 标签与 VERSION 一致且工作区干净。
+日常开发在应用和核心库的 `dev` 上完成。使用 `./scripts/build-app.sh --sync-dev` 安装本机开发版并保留现有发布产物。只有明确要求正式发布时，才将已验证的改动合入 `main`。正式构建在干净的 `main` 上执行，同级 XPinCore 的 Git 标签须与 VERSION 一致且工作区干净。打包还会核对应用及核心库的构建提交号。
 
 ```bash
 ./scripts/build-app.sh
@@ -33,7 +33,7 @@
 ./scripts/publish-gitee.sh 0.0.11 "充电测试更新说明" --attach
 ```
 
-双平台发布时先发 GitHub，最后运行 Gitee 发布脚本并带上 `--attach`。确认附件齐全后，脚本会从当前源码构建本应用的开发版并同步到 `/Applications`，保留 `dist/` 下的正式版。离线校验、仅创建发布页或上传失败均不会触发同步。仅发 GitHub 或同步失败时，可单独运行 `./scripts/build-app.sh --sync-dev`。已运行的应用重新打开后生效。
+正式发布标签必须指向当前 `main`。双平台发布时先用 `./scripts/publish-github.sh <版本> --publish "<更新说明>"` 发布 GitHub，再用 Gitee 脚本上传附件。发布脚本不会替换本机应用。完成后运行 `git xpin dev` 回到开发分支，需要更新本机应用时再执行 `git xpin install`。
 
 正式分发前请核对随包许可与源码提供安排，并在独立 Mac 上试装。当前应用使用本地 ad-hoc 签名，未做 Apple 公证。
 

@@ -38,7 +38,7 @@ XPin ChargeTest 是一款面向移动设备测试人员的 macOS 应用，支持
 
 ## 版本信息
 
-点击左下角「设置」可切换外观、查看应用版本、更新渠道、内置 XPinCore 的版本和提交号，复制版本信息或检查本应用更新。XPinCore 随各自应用更新，两款软件可以使用不同的核心版本。核心版本的 `-dev` 表示构建来自标签之后的提交或包含本地修改。
+点击左下角「设置」可切换外观、查看应用版本、更新渠道、内置 XPinCore 的版本和提交号，复制版本信息。正式版还可检查本应用更新。XPinCore 随各自应用更新，两款软件可以使用不同的核心版本。核心版本的 `-dev` 表示构建来自标签之后的提交或包含本地修改。
 
 ## 设备连接诊断
 
@@ -178,9 +178,15 @@ POWER-Z 明细的「采样段」按连续积分区间从 1 起编号。暂停、
 
 打开 [DMG 安装包](https://github.com/xbwsh/XPinChargeTest/releases/download/v0.0.11/XPinChargeTest-0.0.11-arm64.dmg)，将应用拖到「应用程序」，从那里打开并允许本地网络访问。当前为本地签名版本，未做 Apple 公证。从 1.0.x 切换到本版需手动安装，原有测试记录路径保持不变。
 
-侧栏支持检查更新，也可点击文件夹按钮选择带同名 .zip.sig 的更新包。测试中、暂停时或导出未完成时无法安装更新。更新后需重新选择设备。
+正式版侧栏支持检查更新，也可点击文件夹按钮选择带同名 .zip.sig 的更新包。测试中、暂停时或导出未完成时无法安装更新。更新后需重新选择设备。
 
 [Gitee 已同步版本](https://gitee.com/xbwsh/XPinChargeTest/releases) · [工程结构](docs/ARCHITECTURE.md) · [构建与发布](docs/BUILD_AND_RELEASE.md) · [测试流程](docs/PRODUCT_SPEC.md)
+
+## 开发与正式版
+
+日常开发使用三个仓库的 `dev` 分支。首次使用或快捷命令更新后，在同级 XPinCore 的 `dev` 运行 `./xpin.sh setup`。可在任一仓库用 `git xpin status` 查看版本，用 `git xpin main` 和 `git xpin dev` 一起切换三个仓库。切换只改变源码，未提交的改动会阻止切换。已验证的开发提交用 `git xpin sync` 同步到 GitHub 和 Gitee。
+
+开发版显示 `-dev`，在设置中可核对应用和核心库提交。开发版不检查或安装正式版更新。用 `./scripts/build-app.sh --sync-dev` 更新本机这一款，用 `git xpin install` 更新两款。需要试用正式版时，`git xpin preview charge` 会核验本地已有的四个发布文件并打开 DMG。先退出同名应用，再从磁盘映像试用，两种版本共用本机记录。只有明确要求正式发布时才合并到 `main`。详见 [XPinCore 分支说明](https://github.com/xbwsh/XPinCore/blob/dev/README.md#开发分支与正式分支)。
 
 ## 构建时依赖 XPinCore
 

@@ -15,8 +15,12 @@ case "${1:-}" in
     "") flags=(-O); channel=release ;;
     *) echo "用法：$0 [--dev|--sync-dev|--local-dev]" >&2; exit 1 ;;
 esac
+if [[ "$channel" == release ]]; then
+    bash ../XPinCore/check-release.sh "$PWD"
+fi
 mkdir -p .build/module-cache
 source ../XPinCore/build-output.sh
+revision=$(xpin_source_revision)
 xpin_prepare_dist
 work=$(mktemp -d "$PWD/dist/.xpin-build.XXXXXXXX")
 app="$work/XPinChargeTest.app"
@@ -39,6 +43,7 @@ mkdir -p "$app/Contents/MacOS"
 plist="$app/Contents/Info.plist"
 sed -e 's/$(PRODUCT_BUNDLE_IDENTIFIER)/com.xpin.chargetest/' -e 's/$(EXECUTABLE_NAME)/XPinChargeTest/' Sources/XPinChargeTest/Info.plist > "$plist"
 plutil -insert XPinBuildChannel -string "$channel" "$plist"
+plutil -insert XPinSourceRevision -string "$revision" "$plist"
 ./scripts/embed.sh "$app"
 source ../XPinCore/link.sh
 xcrun swiftc "${core_flags[@]}" "${flags[@]}" -swift-version 5 -parse-as-library -target arm64-apple-macosx13.0 \
@@ -54,7 +59,7 @@ if [[ "${1:-}" == --local-dev ]]; then
     xcrun swift "$core_dir/install-dev.swift" "$app" "$PWD/.build/Local.noindex"
     exit 0
 fi
-# After publishing, install from staging and keep the release bundle and symbols intact.
+# Install from staging, leaving the release bundle and symbols intact.
 if [[ "${1:-}" == --sync-dev ]]; then
     xcrun swift "$core_dir/install-dev.swift" "$app"
     exit 0
